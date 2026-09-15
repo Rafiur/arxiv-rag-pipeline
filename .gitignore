@@ -1,0 +1,18 @@
+# secrets — .env.example carries key names only, never values
+.env
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# editors
+.idea/
+.vscode/

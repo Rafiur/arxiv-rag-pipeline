@@ -1,0 +1,83 @@
+"""Application settings, read once from the environment.
+
+Every tunable in `.env.example` has a field here. Nothing in the codebase reads
+`os.environ` directly; it all goes through `get_settings()`.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Annotated
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # --- Database ---
+    database_url: str = "postgresql+psycopg://arxiv:change-me@db:5432/arxiv"
+
+    # --- arXiv ingestion ---
+    arxiv_api_url: str = "https://export.arxiv.org/api/query"
+    # NoDecode: without it pydantic-settings JSON-decodes list fields read from the
+    # environment before any validator runs, and "cs.AI,cs.LG,cs.CL" is not JSON.
+    arxiv_categories: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["cs.AI", "cs.LG", "cs.CL"]
+    )
+    arxiv_target_count: int = 1200
+    arxiv_page_size: int = 100
+    arxiv_min_request_interval: float = 3.0
+    arxiv_max_attempts: int = 3
+    # arXiv stalls for 10-20s before answering when it is throttling you, so the
+    # read timeout has to be generous enough not to turn that into a transport error.
+    arxiv_timeout: float = 60.0
+    arxiv_contact_email: str | None = None
+
+    # --- Embeddings ---
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    embedding_dim: int = 384
+    rerank_model: str = "BAAI/bge-reranker-base"
+
+    # --- LLM ---
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-2.5-flash"
+
+    # --- RAG ---
+    rag_candidate_k: int = 20
+    rag_top_k: int = 5
+    rag_min_rerank_score: float = 0.0
+
+    # --- App ---
+    log_level: str = "INFO"
+
+    @field_validator("arxiv_categories", mode="before")
+    @classmethod
+    def _split_categories(cls, value: object) -> object:
+        """Accept the comma-separated form used in `.env` (``cs.AI,cs.LG,cs.CL``)."""
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+    @field_validator("arxiv_contact_email", "gemini_api_key", mode="before")
+    @classmethod
+    def _blank_to_none(cls, value: object) -> object:
+        """`.env` carries these as empty strings when unset; treat that as absent."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @property
+    def arxiv_search_query(self) -> str:
+        """The arXiv `search_query` covering every configured category."""
+        return " OR ".join(f"cat:{code}" for code in self.arxiv_categories)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

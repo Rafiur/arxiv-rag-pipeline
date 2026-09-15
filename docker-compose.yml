@@ -1,0 +1,40 @@
+services:
+  db:
+    # pgvector's image is stock Postgres 16 with the extension available, so one
+    # container is both the relational store and the vector store.
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-arxiv}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-arxiv}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Host port is configurable so this stack can coexist with other
+      # projects already bound to the default.
+      - "${DB_PORT:-5432}:5432"
+    healthcheck:
+      # `app` waits on this, so migrations never race an unready server.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-arxiv} -d ${POSTGRES_DB:-arxiv}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  app:
+    build: .
+    env_file:
+      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      # Source is mounted so the CLI and tests run against the working tree
+      # without a rebuild. The image still contains a full copy for deployment.
+      - ./app:/srv/app:ro
+      - ./tests:/srv/tests:ro
+
+volumes:
+  pgdata:
