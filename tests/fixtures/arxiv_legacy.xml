@@ -1,0 +1,494 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/odljsQ3YDYHrOiOFc2fn3WpXspw</id>
+  <title>arXiv Query: search_query=cat:cs.AI OR cat:cs.LG OR cat:cs.CL&amp;id_list=&amp;start=0&amp;max_results=25</title>
+  <updated>2026-09-16T14:17:26Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=cat:cs.AI+OR+(cat:cs.LG+OR+cat:cs.CL)&amp;start=0&amp;max_results=25&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>25</opensearch:itemsPerPage>
+  <opensearch:totalResults>463888</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9308101v1</id>
+    <title>Dynamic Backtracking</title>
+    <updated>1993-08-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9308101v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9308101v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  Because of their occasional need to return to shallow points in a search tree, existing backtracking methods can sometimes erase meaningful progress toward solving a search problem. In this paper, we present a method by which backtrack points can be moved deeper in the search space, thereby avoiding this difficulty. The technique developed is a variant of dependency-directed backtracking that uses only polynomial space while still providing useful control information and retaining the completeness guarantees provided by earlier approaches.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1993-08-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for an online appendix and other files accompanying this article</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1993), 25-46</arxiv:journal_ref>
+    <author>
+      <name>M. L. Ginsberg</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9308102v1</id>
+    <title>A Market-Oriented Programming Environment and its Application to Distributed Multicommodity Flow Problems</title>
+    <updated>1993-08-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9308102v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9308102v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  Market price systems constitute a well-understood class of mechanisms that under certain conditions provide effective decentralization of decision making with minimal communication overhead. In a market-oriented programming approach to distributed problem solving, we derive the activities and resource allocations for a set of computational agents by computing the competitive equilibrium of an artificial economy. WALRAS provides basic constructs for defining computational market structures, and protocols for deriving their corresponding price equilibria. In a particular realization of this approach for a form of multicommodity flow problem, we see that careful construction of the decision process according to economic principles can lead to efficient distributed resource allocation, and that the behavior of the system can be meaningfully analyzed in economic terms.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1993-08-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for any accompanying files</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1993), 1-23</arxiv:journal_ref>
+    <author>
+      <name>M. P. Wellman</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9309101v1</id>
+    <title>An Empirical Analysis of Search in GSAT</title>
+    <updated>1993-09-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9309101v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9309101v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  We describe an extensive study of search in GSAT, an approximation procedure for propositional satisfiability. GSAT performs greedy hill-climbing on the number of satisfied clauses in a truth assignment. Our experiments provide a more complete picture of GSAT's search than previous accounts. We describe in detail the two phases of search: rapid hill-climbing followed by a long plateau search. We demonstrate that when applied to randomly generated 3SAT problems, there is a very simple scaling with problem size for both the mean number of satisfied clauses and the mean branching rate. Our results allow us to make detailed numerical conjectures about the length of the hill-climbing phase, the average gradient of this phase, and to conjecture that both the average score and average branching rate decay exponentially during plateau search. We end by showing how these results can be used to direct future theoretical analysis. This work provides a case study of how computer experiments can be used to improve understanding of the theoretical properties of algorithms.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1993-09-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for any accompanying files</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1993), 47-59</arxiv:journal_ref>
+    <author>
+      <name>I. P. Gent</name>
+    </author>
+    <author>
+      <name>T. Walsh</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9311101v1</id>
+    <title>The Difficulties of Learning Logic Programs with Cut</title>
+    <updated>1993-11-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9311101v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9311101v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  As real logic programmers normally use cut (!), an effective learning procedure for logic programs should be able to deal with it. Because the cut predicate has only a procedural meaning, clauses containing cut cannot be learned using an extensional evaluation method, as is done in most learning systems. On the other hand, searching a space of possible programs (instead of a space of independent clauses) is unfeasible. An alternative solution is to generate first a candidate base program which covers the positive examples, and then make it consistent by inserting cut where appropriate. The problem of learning programs with cut has not been investigated before and this seems to be a natural and reasonable approach. We generalize this scheme and investigate the difficulties that arise. Some of the major shortcomings are actually caused, in general, by the need for intensional evaluation. As a conclusion, the analysis of this paper suggests, on precise and technical grounds, that learning cut is difficult, and current induction techniques should probably be restricted to purely declarative logic languages.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1993-11-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for any accompanying files</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1993), 91-107</arxiv:journal_ref>
+    <author>
+      <name>F. Bergadano</name>
+    </author>
+    <author>
+      <name>D. Gunetti</name>
+    </author>
+    <author>
+      <name>U. Trinchero</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9311102v1</id>
+    <title>Software Agents: Completing Patterns and Constructing User Interfaces</title>
+    <updated>1993-11-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9311102v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9311102v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  To support the goal of allowing users to record and retrieve information, this paper describes an interactive note-taking system for pen-based computers with two distinctive features. First, it actively predicts what the user is going to write. Second, it automatically constructs a custom, button-box user interface on request. The system is an example of a learning-apprentice software- agent. A machine learning component characterizes the syntax and semantics of the user's information. A performance system uses this learned information to generate completion strings and construct a user interface. Description of Online Appendix: People like to record information. Doing this on paper is initially efficient, but lacks flexibility. Recording information on a computer is less efficient but more powerful. In our new note taking softwre, the user records information directly on a computer. Behind the interface, an agent acts for the user. To help, it provides defaults and constructs a custom user interface. The demonstration is a QuickTime movie of the note taking agent in action. The file is a binhexed self-extracting archive. Macintosh utilities for binhex are available from mac.archive.umich.edu. QuickTime is available from ftp.apple.com in the dts/mac/sys.soft/quicktime.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1993-11-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for an online appendix and other files accompanying this article</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1993), 61-89</arxiv:journal_ref>
+    <author>
+      <name>J. C. Schlimmer</name>
+    </author>
+    <author>
+      <name>L. A. Hermens</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9312101v1</id>
+    <title>Decidable Reasoning in Terminological Knowledge Representation Systems</title>
+    <updated>1993-12-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9312101v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9312101v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  Terminological knowledge representation systems (TKRSs) are tools for designing and using knowledge bases that make use of terminological languages (or concept languages). We analyze from a theoretical point of view a TKRS whose capabilities go beyond the ones of presently available TKRSs. The new features studied, often required in practical applications, can be summarized in three main points. First, we consider a highly expressive terminological language, called ALCNR, including general complements of concepts, number restrictions and role conjunction. Second, we allow to express inclusion statements between general concepts, and terminological cycles as a particular case. Third, we prove the decidability of a number of desirable TKRS-deduction services (like satisfiability, subsumption and instance checking) through a sound, complete and terminating calculus for reasoning in ALCNR-knowledge bases. Our calculus extends the general technique of constraint systems. As a byproduct of the proof, we get also the result that inclusion statements in ALCNR can be simulated by terminological cycles, if descriptive semantics is adopted.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1993-12-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for any accompanying files</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1993), 109-138</arxiv:journal_ref>
+    <author>
+      <name>M. Buchheit</name>
+    </author>
+    <author>
+      <name>F. M. Donini</name>
+    </author>
+    <author>
+      <name>A. Schaerf</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9401101v1</id>
+    <title>Teleo-Reactive Programs for Agent Control</title>
+    <updated>1994-01-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9401101v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9401101v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  A formalism is presented for computing and organizing actions for autonomous agents in dynamic environments. We introduce the notion of teleo-reactive (T-R) programs whose execution entails the construction of circuitry for the continuous computation of the parameters and conditions on which agent action is based. In addition to continuous feedback, T-R programs support parameter binding and recursion. A primary difference between T-R programs and many other circuit-based systems is that the circuitry of T-R programs is more compact; it is constructed at run time and thus does not have to anticipate all the contingencies that might arise over all possible runs. In addition, T-R programs are intuitive and easy to write and are written in a form that is compatible with automatic planning and learning methods. We briefly describe some experimental applications of T-R programs in the control of simulated and actual mobile robots.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-01-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for any accompanying files</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1994), 139-158</arxiv:journal_ref>
+    <author>
+      <name>N. Nilsson</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9402103v1</id>
+    <title>Bias-Driven Revision of Logical Domain Theories</title>
+    <updated>1994-02-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9402103v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9402103v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  The theory revision problem is the problem of how best to go about revising a deficient domain theory using information contained in examples that expose inaccuracies. In this paper we present our approach to the theory revision problem for propositional domain theories. The approach described here, called PTR, uses probabilities associated with domain theory elements to numerically track the ``flow'' of proof through the theory. This allows us to measure the precise role of a clause or literal in allowing or preventing a (desired or undesired) derivation for a given example. This information is used to efficiently locate and repair flawed elements of the theory. PTR is proved to converge to a theory which correctly classifies all examples, and shown experimentally to be fast and accurate even for deep theories.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-02-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for any accompanying files</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1994), 159-208</arxiv:journal_ref>
+    <author>
+      <name>M. Koppel</name>
+    </author>
+    <author>
+      <name>R. Feldman</name>
+    </author>
+    <author>
+      <name>A. M. Segre</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9402101v1</id>
+    <title>Learning the Past Tense of English Verbs: The Symbolic Pattern Associator vs. Connectionist Models</title>
+    <updated>1994-02-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9402101v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9402101v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  Learning the past tense of English verbs - a seemingly minor aspect of language acquisition - has generated heated debates since 1986, and has become a landmark task for testing the adequacy of cognitive modeling. Several artificial neural networks (ANNs) have been implemented, and a challenge for better symbolic models has been posed. In this paper, we present a general-purpose Symbolic Pattern Associator (SPA) based upon the decision-tree learning algorithm ID3. We conduct extensive head-to-head comparisons on the generalization ability between ANN models and the SPA under different representations. We conclude that the SPA generalizes the past tense of unseen verbs better than ANN models by a wide margin, and we offer insights as to why this should be the case. We also discuss a new default strategy for decision-tree learning algorithms.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-02-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for an online appendix and other files accompanying this article</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1994), 209-229</arxiv:journal_ref>
+    <author>
+      <name>C. X. Ling</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9402102v1</id>
+    <title>Substructure Discovery Using Minimum Description Length and Background Knowledge</title>
+    <updated>1994-02-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9402102v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9402102v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  The ability to identify interesting and repetitive substructures is an essential component to discovering knowledge in structural data. We describe a new version of our SUBDUE substructure discovery system based on the minimum description length principle. The SUBDUE system discovers substructures that compress the original data and represent structural concepts in the data. By replacing previously-discovered substructures in the data, multiple passes of SUBDUE produce a hierarchical description of the structural regularities in the data. SUBDUE uses a computationally-bounded inexact graph match that identifies similar, but not identical, instances of a substructure and finds an approximate measure of closeness of two substructures when under computational constraints. In addition to the minimum description length principle, other background knowledge can be used by SUBDUE to guide the search towards more appropriate substructures. Experiments in a variety of domains demonstrate SUBDUE's ability to find substructures capable of compressing the original data and to discover structural concepts important to the domain. Description of Online Appendix: This is a compressed tar file containing the SUBDUE discovery system, written in C. The program accepts as input databases represented in graph form, and will output discovered substructures with their corresponding value.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-02-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for an online appendix and other files accompanying this article</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1994), 231-255</arxiv:journal_ref>
+    <author>
+      <name>D. J. Cook</name>
+    </author>
+    <author>
+      <name>L. B. Holder</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cs/9403101v1</id>
+    <title>Exploring the Decision Forest: An Empirical Investigation of Occam's Razor in Decision Tree Induction</title>
+    <updated>1994-03-01T00:00:00Z</updated>
+    <link href="https://arxiv.org/abs/cs/9403101v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cs/9403101v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  We report on a series of experiments in which all decision trees consistent with the training data are constructed. These experiments were run to gain an understanding of the properties of the set of consistent decision trees and the factors that affect the accuracy of individual trees. In particular, we investigated the relationship between the size of a decision tree consistent with some training data and the accuracy of the tree on test data. The experiments were performed on a massively parallel Maspar computer. The results of the experiments on several artificial and two real world problems indicate that, for many of the problems investigated, smaller consistent decision trees are on average less accurate than the average accuracy of slightly larger trees.</summary>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-03-01T00:00:00Z</published>
+    <arxiv:comment>See http://www.jair.org/ for any accompanying files</arxiv:comment>
+    <arxiv:primary_category term="cs.AI"/>
+    <arxiv:journal_ref>Journal of Artificial Intelligence Research, Vol 1, (1994), 257-275</arxiv:journal_ref>
+    <author>
+      <name>P. M. Murphy</name>
+    </author>
+    <author>
+      <name>M. J. Pazzani</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404001v1</id>
+    <title>An Alternative Conception of Tree-Adjoining Derivation</title>
+    <updated>1994-04-04T02:59:51Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404001v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404001v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  The precise formulation of derivation for tree-adjoining grammars has important ramifications for a wide variety of uses of the formalism, from syntactic analysis to semantic interpretation and statistical language modeling. We argue that the definition of tree-adjoining derivation must be reformulated in order to manifest the proper linguistic dependencies in derivations. The particular proposal is both precisely characterizable through a definition of TAG derivations as equivalence classes of ordered derivation trees, and computationally operational, by virtue of a compilation to linear indexed grammars together with an efficient algorithm for recognition and parsing according to the compiled grammar.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-04T02:59:51Z</published>
+    <arxiv:comment>33 pages</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <arxiv:journal_ref>Computational Linguistics 20(1):91-124</arxiv:journal_ref>
+    <author>
+      <name>Yves Schabes</name>
+    </author>
+    <author>
+      <name>Stuart M. Shieber</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404002v1</id>
+    <title>Lessons from a Restricted Turing Test</title>
+    <updated>1994-04-04T03:05:08Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404002v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404002v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  We report on the recent Loebner prize competition inspired by Turing's test of intelligent behavior. The presentation covers the structure of the competition and the outcome of its first instantiation in an actual event, and an analysis of the purpose, design, and appropriateness of such a competition. We argue that the competition has no clear purpose, that its design prevents any useful outcome, and that such a competition is inappropriate given the current level of technology. We then speculate as to suitable alternatives to the Loebner prize.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-04T03:05:08Z</published>
+    <arxiv:comment>20 pages</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Stuart M. Shieber</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404003v2</id>
+    <title>Restricting the Weak-Generative Capacity of Synchronous Tree-Adjoining Grammars</title>
+    <updated>1994-08-30T23:16:33Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404003v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404003v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  The formalism of synchronous tree-adjoining grammars, a variant of standard tree-adjoining grammars (TAG), was intended to allow the use of TAGs for language transduction in addition to language specification. In previous work, the definition of the transduction relation defined by a synchronous TAG was given by appeal to an iterative rewriting process. The rewriting definition of derivation is problematic in that it greatly extends the expressivity of the formalism and makes the design of parsing algorithms difficult if not impossible. We introduce a simple, natural definition of synchronous tree-adjoining derivation, based on isomorphisms between standard tree-adjoining derivations, that avoids the expressivity and implementability problems of the original rewriting definition. The decrease in expressivity, which would otherwise make the method unusable, is offset by the incorporation of an alternative definition of standard tree-adjoining derivation, previously proposed for completely separate reasons, thereby making it practical to entertain using the natural definition of synchronous derivation. Nonetheless, some remaining problematic cases call for yet more flexibility in the definition; the isomorphism requirement may have to be relaxed. It remains for future research to tune the exact requirements on the allowable mappings.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-04T03:07:42Z</published>
+    <arxiv:comment>21 pages, uses lingmacros.sty, psfig.sty, fullname.sty; minor typographical changes only</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <arxiv:journal_ref>Computational Intelligence 10(4):371-385, November 1994</arxiv:journal_ref>
+    <author>
+      <name>Stuart M. Shieber</name>
+      <arxiv:affiliation>Harvard University</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404004v1</id>
+    <title>An Empirically Motivated Reinterpretation of Dependency Grammar</title>
+    <updated>1994-04-06T17:44:41Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404004v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404004v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  Dependency grammar is usually interpreted as equivalent to a strict form of X--bar theory that forbids the stacking of nodes of the same bar level (e.g., N' immediately dominating N' with the same head). But adequate accounts of _one_--anaphora and of the semantics of multiple modifiers require such stacking and accordingly argue against dependency grammar. Dependency grammar can be salvaged by reinterpreting its claims about phrase structure, so that modifiers map onto binary--branching X--bar trees rather than ``flat'' ones.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-06T17:44:41Z</published>
+    <arxiv:comment>9 pages, LaTeX (PostScript version available by ftp from ai.uga.edu)</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Michael A. Covington</name>
+      <arxiv:affiliation>University of Georgia</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404005v1</id>
+    <title>Memoization in Constraint Logic Programming</title>
+    <updated>1994-04-11T17:22:40Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404005v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404005v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  This paper shows how to apply memoization (caching of subgoals and associated answer substitutions) in a constraint logic programming setting. The research is is motivated by the desire to apply constraint logic programming (CLP) to problems in natural language processing that involve (constraint) interleaving or coroutining, such as GB and HPSG parsing.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-11T17:22:40Z</published>
+    <arxiv:comment>11 pages</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Mark Johnson</name>
+      <arxiv:affiliation>Brown University</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404006v1</id>
+    <title>SPANISH 1992 (S92): corpus-based analysis of present-day Spanish for medical purposes</title>
+    <updated>1994-04-15T05:13:26Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404006v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404006v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  S92 research was begun in 1987 to analyze word frequencies in present-day Spanish for making speech pathology evaluation tools. 500 2,000-word samples of children, adolescents and adults' language were input between 1988-1991, calculations done in 1992; statistical and Lewandowski analyses were carried out in 1993.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-15T05:13:26Z</published>
+    <arxiv:comment>20 pages</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>R. M. CHANDLER-BURNS</name>
+      <arxiv:affiliation>Medical College, Autonomous University of Nuevo Leon, Monterrey, Mexico</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404007v1</id>
+    <title>Constraint-Based Categorial Grammar</title>
+    <updated>1994-04-19T10:58:10Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404007v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404007v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  We propose a generalization of Categorial Grammar in which lexical categories are defined by means of recursive constraints. In particular, the introduction of relational constraints allows one to capture the effects of (recursive) lexical rules in a computationally attractive manner. We illustrate the linguistic merits of the new approach by showing how it accounts for the syntax of Dutch cross-serial dependencies and the position and scope of adjuncts in such constructions. Delayed evaluation is used to process grammars containing recursive constraints.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-19T10:58:10Z</published>
+    <arxiv:comment>8 pages, LaTeX</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <arxiv:journal_ref>Proceedings ACL 94</arxiv:journal_ref>
+    <author>
+      <name>Gosse Bouma</name>
+      <arxiv:affiliation>Alfa-Informatica, Rijksuniversiteit Groningen</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Gertjan van Noord</name>
+      <arxiv:affiliation>Alfa-Informatica, Rijksuniversiteit Groningen</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404008v1</id>
+    <title>Principles and Implementation of Deductive Parsing</title>
+    <updated>1994-04-26T21:00:49Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404008v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404008v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  We present a system for generating parsers based directly on the metaphor of parsing as deduction. Parsing algorithms can be represented directly as deduction systems, and a single deduction engine can interpret such deduction systems so as to implement the corresponding parser. The method generalizes easily to parsers for augmented phrase structure formalisms, such as definite-clause grammars and other logic grammar formalisms, and has been used for rapid prototyping of parsing algorithms for a variety of formalisms including variants of tree-adjoining grammars, categorial grammars, and lexicalized context-free grammars.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-26T21:00:49Z</published>
+    <arxiv:comment>69 pages, includes full Prolog code</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Stuart M. Shieber</name>
+      <arxiv:affiliation>Harvard University</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Yves Schabes</name>
+      <arxiv:affiliation>Mitsubishi Electric Research Laboratories</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Fernando C. N. Pereira</name>
+      <arxiv:affiliation>AT&amp;T Bell Laboratories</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404009v3</id>
+    <title>A Deductive Account of Quantification in LFG</title>
+    <updated>1994-05-27T15:24:24Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404009v3" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404009v3" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  The relationship between Lexical-Functional Grammar (LFG) functional structures (f-structures) for sentences and their semantic interpretations can be expressed directly in a fragment of linear logic in a way that explains correctly the constrained interactions between quantifier scope ambiguity and bound anaphora. The use of a deductive framework to account for the compositional properties of quantifying expressions in natural language obviates the need for additional mechanisms, such as Cooper storage, to represent the different scopes that a quantifier might take. Instead, the semantic contribution of a quantifier is recorded as an ordinary logical formula, one whose use in a proof will establish the scope of the quantifier. The properties of linear logic ensure that each quantifier is scoped exactly once. Our analysis of quantifier scope can be seen as a recasting of Pereira's analysis (Pereira, 1991), which was expressed in higher-order intuitionistic logic. But our use of LFG and linear logic provides a much more direct and computationally more flexible interpretation mechanism for at least the same range of phenomena. We have developed a preliminary Prolog implementation of the linear deductions described in this work.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-27T15:26:24Z</published>
+    <arxiv:comment>27 pages, extensively revised</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Mary Dalrymple</name>
+      <arxiv:affiliation>Xerox PARC, Palo Alto CA</arxiv:affiliation>
+    </author>
+    <author>
+      <name>John Lamping</name>
+      <arxiv:affiliation>Xerox PARC, Palo Alto CA</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Fernando Pereira</name>
+      <arxiv:affiliation>AT&amp;T Bell Laboratories, Murray Hill NJ</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Vijay Saraswat</name>
+      <arxiv:affiliation>Xerox PARC, Palo Alto CA</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404010v2</id>
+    <title>Intensional Verbs Without Type-Raising or Lexical Ambiguity</title>
+    <updated>1994-08-22T19:02:29Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404010v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404010v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  We present an analysis of the semantic interpretation of intensional verbs such as seek that allows them to take direct objects of either individual or quantifier type, producing both de dicto and de re readings in the quantifier case, all without needing to stipulate type-raising or quantifying-in rules. This simple account follows directly from our use of logical deduction in linear logic to express the relationship between syntactic structures and meanings. While our analysis resembles current categorial approaches in important ways, it differs from them in allowing the greater type flexibility of categorial semantics while maintaining a precise connection to syntax. As a result, we are able to provide derivations for certain readings of sentences with intensional verbs and complex direct objects that are not derivable in current purely categorial accounts of the syntax-semantics interface. The analysis forms a part of our ongoing work on semantic interpretation within the framework of Lexical-Functional Grammar.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-27T22:44:56Z</published>
+    <arxiv:comment>16 pages, revised and extended, to appear in the proceedings of the Conference on Information-Oriented Approaches to Logic, Language and Computation</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Mary Dalrymple</name>
+      <arxiv:affiliation>Xerox PARC, Palo Alto CA</arxiv:affiliation>
+    </author>
+    <author>
+      <name>John Lamping</name>
+      <arxiv:affiliation>Xerox PARC, Palo Alto CA</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Fernando Pereira</name>
+      <arxiv:affiliation>AT&amp;T Bell Laboratories, Murray Hill NJ</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Vijay Saraswat</name>
+      <arxiv:affiliation>Xerox PARC, Palo Alto CA</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9404011v2</id>
+    <title>Adjuncts and the Processing of Lexical Rules</title>
+    <updated>1994-05-01T20:03:24Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9404011v2" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9404011v2" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  The standard HPSG analysis of Germanic verb clusters can not explain the observed narrow-scope readings of adjuncts in such verb clusters. We present an extension of the HPSG analysis that accounts for the systematic ambiguity of the scope of adjuncts in verb cluster constructions, by treating adjuncts as members of the subcat list. The extension uses powerful recursive lexical rules, implemented as complex constraints. We show how `delayed evaluation' techniques from constraint-logic programming can be used to process such lexical rules.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-04-28T09:59:15Z</published>
+    <arxiv:comment>8 pages (a4wide), to be published in Coling-94</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <arxiv:journal_ref>Proceedings of Coling 1994 Kyoto</arxiv:journal_ref>
+    <author>
+      <name>Gertjan van Noord</name>
+      <arxiv:affiliation>BCN RUG Groningen</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Gosse Bouma</name>
+      <arxiv:affiliation>BCN RUG Groningen</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9405001v1</id>
+    <title>Similarity-Based Estimation of Word Cooccurrence Probabilities</title>
+    <updated>1994-05-02T14:54:10Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9405001v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9405001v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  In many applications of natural language processing it is necessary to determine the likelihood of a given word combination. For example, a speech recognizer may need to determine which of the two word combinations ``eat a peach'' and ``eat a beach'' is more likely. Statistical NLP methods determine the likelihood of a word combination according to its frequency in a training corpus. However, the nature of language is such that many word combinations are infrequent and do not occur in a given corpus. In this work we propose a method for estimating the probability of such previously unseen word combinations using available information on ``most similar'' words. We describe a probabilistic word association model based on distributional word similarity, and apply it to improving probability estimates for unseen word bigrams in a variant of Katz's back-off model. The similarity-based method yields a 20% perplexity improvement in the prediction of unseen bigrams and statistically significant reductions in speech-recognition error.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-05-02T14:54:10Z</published>
+    <arxiv:comment>13 pages, to appear in proceedings of ACL-94</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Ido Dagan</name>
+      <arxiv:affiliation>AT&amp;T Bell Laboratories, Murray Hill, NJ 07974, USA</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Fernando Pereira</name>
+      <arxiv:affiliation>AT&amp;T Bell Laboratories, Murray Hill, NJ 07974, USA</arxiv:affiliation>
+    </author>
+    <author>
+      <name>Lillian Lee</name>
+      <arxiv:affiliation>DAS, Harvard University, Cambridge MA 02138, USA</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9405002v1</id>
+    <title>Temporal Relations: Reference or Discourse Coherence?</title>
+    <updated>1994-05-02T20:37:25Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9405002v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9405002v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  The temporal relations that hold between events described by successive utterances are often left implicit or underspecified. We address the role of two phenomena with respect to the recovery of these relations: (1) the referential properties of tense, and (2) the role of temporal constraints imposed by coherence relations. We account for several facets of the identification of temporal relations through an integration of these.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-05-02T20:37:25Z</published>
+    <arxiv:comment>To appear in the Proceedings of ACL-94, Student Session. 5 pages, LaTeX source, requires lingmacros. Comments are welcome</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <arxiv:journal_ref>ACL-94 (Student Session), Las Cruces, New Mexico</arxiv:journal_ref>
+    <author>
+      <name>Andrew Kehler</name>
+      <arxiv:affiliation>Harvard University</arxiv:affiliation>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/cmp-lg/9405003v1</id>
+    <title>Some Bibliographical References on Intonation and Intonational Meaning</title>
+    <updated>1994-05-02T23:14:24Z</updated>
+    <link href="https://arxiv.org/abs/cmp-lg/9405003v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/cmp-lg/9405003v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>  A by-no-means-complete collection of references for those interested in intonational meaning, with other miscellaneous references on intonation included. Additional references are welcome, and should be sent to julia@research.att.com.</summary>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <published>1994-05-02T23:14:24Z</published>
+    <arxiv:comment>14 pp of text and citations, bibtex added as separate file</arxiv:comment>
+    <arxiv:primary_category term="cs.CL"/>
+    <author>
+      <name>Julia Hirschberg</name>
+      <arxiv:affiliation>AT&amp;T Bell Laboratories</arxiv:affiliation>
+    </author>
+  </entry>
+</feed>

@@ -17,7 +17,7 @@ that makes them true rather than being written ahead of the code.
 | Project scaffold and tooling | done |
 | Docker Compose: Postgres + pgvector, app image | done |
 | arXiv API client — pagination, throttling, retries | done |
-| Atom parser and record normalisation | pending |
+| Atom parser and record normalisation | done |
 | Relational schema and migrations | pending |
 | Idempotent ingestion CLI | pending |
 | Aggregation API | pending |
@@ -28,7 +28,7 @@ that makes them true rather than being written ahead of the code.
 ```
                  ┌───────────────────────┐
   arXiv Atom API │  app/arxiv/client.py  │  throttle · retry · paginate
-  ──────────────▶│  app/arxiv/parser.py  │  Atom XML ──▶ PaperRecord   (pending)
+  ──────────────▶│  app/arxiv/parser.py  │  Atom XML ──▶ PaperRecord
                  └───────────┬───────────┘
                              │
                  ┌───────────▼───────────┐
@@ -153,6 +153,34 @@ it stays that way for a while — a single successful request is not a reliable 
 has lifted. Waiting several minutes is the only fix; raising `ARXIV_MIN_REQUEST_INTERVAL` above the
 documented 3.0 helps avoid entering that state in the first place but does not shorten it.
 
+## Preprocessing: Atom to records
+
+`app/arxiv/parser.py` is a pure function over a string — no network, no database, no clock. That is
+why `app/arxiv/client.py` hands back the raw feed untouched instead of parsing as it fetches: the
+whole parser is testable against a saved fixture with nothing running.
+
+`parse_feed(xml) -> list[PaperRecord]`, where each record carries the paper, its ordered authors and
+its categories. Every normalisation rule below exists because the naive version is wrong:
+
+| Rule | Why |
+|---|---|
+| **Strip the version from the id** — `…/abs/2401.12345v2` → `2401.12345`, `version=2` | `v1` and `v2` are the same paper. Keying on the versioned string silently breaks idempotency the first time a paper is revised, which is exactly the case the brief asks us to handle |
+| **Handle pre-2007 identifiers** — `…/abs/cs.LG/0001001v2` → `cs.LG/0001001` | Sorting by `lastUpdatedDate` means a revised 2004 paper can surface in a modern category query. A regex written only for `NNNN.NNNNN` mangles it |
+| **Collapse whitespace** in title and abstract | Abstracts arrive hard-wrapped with leading indentation. This is the whole of the "light text cleanup" |
+| **Timestamps are timezone-aware UTC** | They land in `timestamptz` columns; a naive datetime gets reinterpreted in the server's zone |
+| **Absent optional fields are `None`, never `""`** | Most papers have no DOI or journal reference, and `""` would misrepresent that as a known-empty value |
+| **`content_hash` is computed *after* normalisation** | A re-wrapped abstract must not read as a content change, or every reformat triggers a pointless re-embed |
+
+**One bad entry must not cost a page of a hundred.** Entries missing a required field, carrying an
+unreadable timestamp, or bearing an unrecognisable identifier are skipped with a warning and the
+rest of the feed still parses. Only genuinely malformed XML raises. arXiv also reports query errors
+as a well-formed feed containing a single entry whose id points at `arxiv.org/api/errors` — those
+are detected and skipped rather than stored as a paper titled "Error".
+
+Author identity is handled by `author_name_key()`: lowercased, punctuation stripped, whitespace
+collapsed, accents folded, so `Y. LeCun`, `Y.  LeCun` and `y lecun` converge on one key. This is
+deliberately crude and its limits are named under [Known limitations](#known-limitations).
+
 ## Database schema
 
 _(pending — lands with the schema stage)_
@@ -187,9 +215,17 @@ Where the brief left room, the interpretation is recorded here rather than chose
 
 _(grows as stages land)_
 
-- Retrieval, aggregation and the schema are not yet built, so the limitations that matter most
-  are not yet knowable. The list here is filled in honestly as each stage lands rather than
-  written in advance.
+- **Author identity is name-based and therefore approximate.** arXiv gives no author
+  identifiers, only display names, so `authors.name_key` is a normalised string. Two different
+  people who share a name merge into one row; one person who appears as both `Yann LeCun` and
+  `Y. LeCun` splits into two. Author counts in the aggregation API inherit this error. Fixing
+  it properly means disambiguation against ORCID or Semantic Scholar, which is well beyond the
+  scope here — naming the limitation is the honest option.
+- **The parser skips entries it cannot trust rather than failing loudly.** That is the right
+  trade for a 100-entry page, but it means a systematic upstream change could quietly reduce
+  the harvest. The skip count is logged at WARNING for exactly this reason.
+- Retrieval and aggregation are not yet built, so their limitations are not yet knowable. This
+  list is filled in as each stage lands rather than written in advance.
 
 ## What I would improve with more time
 
