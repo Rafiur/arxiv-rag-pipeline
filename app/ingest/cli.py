@@ -1,8 +1,13 @@
 """Command line entry point for ingestion.
 
-Only `probe` exists at this stage: it exercises the arXiv client against the live
-API and saves the raw feed, which is also how the parser test fixture is produced.
-`ingest`, `reset` and `status` arrive with the storage layer.
+Four commands:
+
+* `probe`  — exercise the arXiv client without touching the database
+* `ingest` — fetch, parse and upsert; safe to re-run
+* `reset`  — wipe the dataset so a fresh import can be run from scratch
+* `status` — what is currently stored
+
+`reindex` joins them when embeddings land.
 """
 
 from __future__ import annotations
@@ -11,10 +16,15 @@ import logging
 from pathlib import Path
 
 import typer
+from sqlalchemy import func, select, text
 
 from app.arxiv.client import ArxivClient, ArxivClientError
+from app.arxiv.parser import ArxivParseError, parse_feed
 from app.config import get_settings
+from app.db import session_scope
+from app.ingest.pipeline import upsert_records
 from app.logging_conf import configure_logging
+from app.models import Author, Category, Paper, PaperEmbedding
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +36,7 @@ app = typer.Typer(
 
 @app.callback()
 def main() -> None:
-    """Keeps subcommands addressable by name even while only one exists."""
+    """arxiv-rag-pipeline ingestion commands."""
 
 
 @app.command()
@@ -89,6 +99,173 @@ def probe(
     if out is not None and not saved:
         typer.echo("nothing fetched, so nothing written", err=True)
         raise typer.Exit(code=1)
+
+
+
+
+@app.command()
+def ingest(
+    target: int | None = typer.Option(
+        None, help="How many papers to aim for. Defaults to ARXIV_TARGET_COUNT."
+    ),
+    page_size: int | None = typer.Option(
+        None, min=1, max=2000, help="Entries per request. Defaults to ARXIV_PAGE_SIZE."
+    ),
+    start: int = typer.Option(
+        0, min=0, help="Resume from this offset, as reported by a failed run."
+    ),
+    refresh: bool = typer.Option(
+        False, "--refresh", help="Ignore cached pages and fetch live."
+    ),
+) -> None:
+    """Fetch papers from arXiv and upsert them.
+
+    Safe to re-run: papers are keyed on their version-stripped arXiv id, so a
+    second run updates what changed and leaves everything else alone.
+    """
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    effective_target = target if target is not None else settings.arxiv_target_count
+    effective_page_size = page_size if page_size is not None else settings.arxiv_page_size
+
+    typer.echo(f"query    : {settings.arxiv_search_query}")
+    typer.echo(f"target   : {effective_target} papers, {effective_page_size} per request")
+    typer.echo(f"cache    : {settings.arxiv_raw_cache_dir}")
+    typer.echo("")
+
+    records = []
+    parse_failures = 0
+    try:
+        with ArxivClient(settings, use_cache=not refresh) as client:
+            for page in client.iter_pages(
+                target_count=effective_target, page_size=effective_page_size, start=start
+            ):
+                try:
+                    page_records = parse_feed(page.raw_xml)
+                except ArxivParseError as exc:
+                    # One unreadable page should not discard the pages that worked.
+                    parse_failures += 1
+                    typer.echo(f"  page at start={page.start} did not parse: {exc}", err=True)
+                    continue
+                records.extend(page_records)
+                typer.echo(
+                    f"  start={page.start:<6} parsed {len(page_records):>4} "
+                    f"of {page.entry_count} entries  (running total {len(records)})"
+                )
+    except ArxivClientError as exc:
+        # Everything fetched so far is already cached, so a resumed run re-reads
+        # it from disk rather than from the API.
+        typer.echo("", err=True)
+        typer.echo(f"fetch failed: {exc}", err=True)
+        if records:
+            typer.echo(f"storing the {len(records)} papers fetched before the failure")
+            _store(records)
+        raise typer.Exit(code=1) from exc
+
+    if parse_failures:
+        typer.echo(f"\n{parse_failures} page(s) failed to parse", err=True)
+
+    if not records:
+        typer.echo("no papers fetched; nothing to store", err=True)
+        raise typer.Exit(code=1)
+
+    _store(records)
+
+
+def _store(records: list) -> None:
+    with session_scope() as session:
+        stats = upsert_records(session, records)
+
+    typer.echo("")
+    width = max(len(label) for label, _ in stats.as_rows())
+    for label, value in stats.as_rows():
+        typer.echo(f"  {label:<{width}}  {value}")
+
+
+@app.command()
+def reset(
+    yes: bool = typer.Option(
+        False, "--yes", help="Required. Confirms the dataset will be deleted."
+    ),
+    include_cache: bool = typer.Option(
+        False,
+        "--include-cache",
+        help="Also delete cached raw feed pages, forcing a full refetch next run.",
+    ),
+) -> None:
+    """Wipe papers, authors, categories, links and embeddings.
+
+    The raw page cache is kept by default: wiping the database is routine, and
+    re-fetching a dozen pages from a rate-limited API to recover from it is not.
+    """
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    if not yes:
+        typer.echo("refusing to wipe the dataset without --yes", err=True)
+        raise typer.Exit(code=1)
+
+    with session_scope() as session:
+        # One statement, so the tables are never briefly inconsistent with each
+        # other. CASCADE covers the join tables and embeddings; RESTART IDENTITY
+        # means a fresh import starts from id 1 rather than continuing upward.
+        session.execute(
+            text(
+                "TRUNCATE papers, authors, categories, paper_authors, "
+                "paper_categories, paper_embeddings RESTART IDENTITY CASCADE"
+            )
+        )
+    typer.echo("dataset wiped")
+
+    if include_cache:
+        with ArxivClient(settings) as client:
+            removed = client.cache.clear() if client.cache else 0
+        typer.echo(f"cleared {removed} cached page(s)")
+    else:
+        typer.echo("raw page cache kept (use --include-cache to clear it too)")
+
+
+@app.command()
+def status() -> None:
+    """Report what is currently stored."""
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    with session_scope() as session:
+        papers = session.scalar(select(func.count()).select_from(Paper)) or 0
+        authors = session.scalar(select(func.count()).select_from(Author)) or 0
+        categories = session.scalar(select(func.count()).select_from(Category)) or 0
+        embeddings = session.scalar(select(func.count()).select_from(PaperEmbedding)) or 0
+        earliest = session.scalar(select(func.min(Paper.published_at)))
+        latest = session.scalar(select(func.max(Paper.published_at)))
+        last_run = session.scalar(select(func.max(Paper.last_ingested_at)))
+
+    rows = [
+        ("papers", str(papers)),
+        ("authors", str(authors)),
+        ("categories", str(categories)),
+        ("embeddings", str(embeddings)),
+        ("awaiting embedding", str(papers - embeddings)),
+        ("published range", f"{_date(earliest)} .. {_date(latest)}"),
+        ("last ingested at", _stamp(last_run)),
+    ]
+
+    cache_dir = settings.arxiv_raw_cache_dir
+    cached = len(list(cache_dir.glob("*.xml"))) if cache_dir and cache_dir.exists() else 0
+    rows.append(("cached pages", str(cached)))
+
+    width = max(len(label) for label, _ in rows)
+    for label, value in rows:
+        typer.echo(f"  {label:<{width}}  {value}")
+
+
+def _date(value) -> str:
+    return value.date().isoformat() if value else "-"
+
+
+def _stamp(value) -> str:
+    return value.isoformat(timespec="seconds") if value else "-"
 
 
 if __name__ == "__main__":

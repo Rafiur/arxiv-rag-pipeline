@@ -18,8 +18,8 @@ that makes them true rather than being written ahead of the code.
 | Docker Compose: Postgres + pgvector, app image | done |
 | arXiv API client — pagination, throttling, 429 backoff, disk cache | done |
 | Atom parser and record normalisation | done |
-| Relational schema and migrations | pending |
-| Idempotent ingestion CLI | pending |
+| Relational schema and migrations | done |
+| Idempotent ingestion CLI | done |
 | Aggregation API | pending |
 | RAG: embed, retrieve, rerank, answer | pending |
 
@@ -33,7 +33,7 @@ that makes them true rather than being written ahead of the code.
                  └───────────┬───────────┘
                              │
                  ┌───────────▼───────────┐
-                 │   app/ingest/         │  idempotent upsert on arxiv_id (pending)
+                 │   app/ingest/         │  idempotent upsert on arxiv_id
                  └───────────┬───────────┘
                              │
                  ┌───────────▼───────────────────────────────┐
@@ -63,9 +63,12 @@ One container is both the relational store and the vector store. See
 
 ```bash
 cp .env.example .env          # edit POSTGRES_PASSWORD and DATABASE_URL to match
-docker compose up -d          # Postgres with pgvector, plus the app image
-docker compose ps             # db should report healthy
+docker compose up -d          # Postgres + pgvector, migrations, then the API
+docker compose ps             # db healthy, migrate exited 0
 ```
+
+`up` runs a one-shot `migrate` service before the API starts, so the schema is in place with
+no manual step.
 
 If `8000` or `5432` are already in use on your machine, set `API_PORT` / `DB_PORT` in `.env`
 to anything free. They change only what is published on the host.
@@ -249,9 +252,134 @@ Author identity is handled by `author_name_key()`: lowercased, punctuation strip
 collapsed, accents folded, so `Y. LeCun`, `Y.  LeCun` and `y lecun` converge on one key. This is
 deliberately crude and its limits are named under [Known limitations](#known-limitations).
 
+## Running ingestion
+
+```bash
+docker compose up -d                                    # db migrated automatically
+docker compose run --rm app python -m app.ingest.cli ingest
+docker compose run --rm app python -m app.ingest.cli status
+```
+
+| Command | What it does |
+|---|---|
+| `ingest [--target N] [--page-size N] [--start N] [--refresh]` | Fetch, parse and upsert. Safe to re-run |
+| `reset --yes [--include-cache]` | Wipe papers, authors, categories, links and embeddings |
+| `status` | Row counts, papers awaiting embedding, date range, cached pages |
+| `probe [--pages N] [--page-size N] [--out PATH]` | Exercise the client without touching the database |
+
+`--start` resumes from the offset a failed run reported. Pages already fetched are cached, so a
+resumed run re-reads them from disk rather than from the API.
+
+`reset` deliberately **keeps** the raw page cache. Wiping the database is routine; re-fetching a
+dozen pages from a rate-limited API to recover from it is not. `--include-cache` opts in.
+
+### Idempotency and change detection
+
+Re-running ingestion is safe by construction. `papers.arxiv_id` is the **version-stripped**
+identifier and carries a unique constraint, so the upsert is
+`INSERT … ON CONFLICT (arxiv_id) DO UPDATE`. `2401.12345v1` and `2401.12345v2` are the same paper;
+keying on the versioned string would silently duplicate every revision.
+
+Each incoming record is classified against what is stored:
+
+| Comparison | Meaning | Action |
+|---|---|---|
+| `updated_at` unchanged **and** `content_hash` unchanged | nothing moved | skipped entirely |
+| `updated_at` moved, `content_hash` unchanged | metadata-only revision | row updated, **embedding kept** |
+| `content_hash` moved | the text itself changed | row updated, **embedding deleted** |
+
+That last row is what makes re-indexing incremental: only papers whose title or abstract actually
+changed get re-embedded, not all 1,200. And the middle row matters just as much — without it, every
+upstream metadata touch would trigger a pointless re-encode.
+
+`first_seen_at` is ours rather than arXiv's and survives every later revision; `last_ingested_at`
+records the most recent run that touched the row.
+
+A run reports what it did:
+
+```
+  papers seen             1200
+  inserted                0
+  updated                 1
+  unchanged               1199
+  duplicate ids in feed   0
+  authors created         0
+  categories created      0
+  embeddings invalidated  1
+```
+
 ## Database schema
 
-_(pending — lands with the schema stage)_
+```
+        ┌────────────────────┐
+        │ authors            │
+        │ id, full_name      │
+        │ name_key  UNIQUE   │
+        └─────────┬──────────┘
+                  │
+        ┌─────────▼──────────┐        ┌─────────────────────────┐
+        │ paper_authors      │        │ papers                  │
+        │ paper_id  ─────────┼───────▶│ id                      │
+        │ author_id          │        │ arxiv_id  UNIQUE        │
+        │ position           │        │ version, title          │
+        └────────────────────┘        │ abstract                │
+                                      │ primary_category        │
+        ┌────────────────────┐        │ published_at            │
+        │ paper_categories   │        │ updated_at              │
+        │ paper_id  ─────────┼───────▶│ doi, journal_ref        │
+        │ category_id        │        │ comment, pdf_url        │
+        │ is_primary         │        │ content_hash            │
+        └─────────┬──────────┘        │ first_seen_at           │
+                  │                   │ last_ingested_at        │
+        ┌─────────▼──────────┐        └───────────┬─────────────┘
+        │ categories         │                    │
+        │ id, code  UNIQUE   │        ┌───────────▼─────────────┐
+        └────────────────────┘        │ paper_embeddings        │
+                                      │ paper_id  PK            │
+                                      │ embedding  vector(384)  │
+                                      │ model, source_hash      │
+                                      └─────────────────────────┘
+```
+
+**Why join tables rather than array columns.** A paper has many authors and many categories, and
+the aggregation API has to answer "top authors by paper count" and "papers per category over time".
+With arrays those are string-splitting exercises; with join tables they are `GROUP BY`. Author order
+is meaningful, so `paper_authors.position` preserves it, and exactly one `paper_categories` row per
+paper carries `is_primary`.
+
+**Two deliberate denormalisations.** `papers.primary_category` duplicates the flagged join row,
+making the common filter a single-table scan while the join table keeps the full truth.
+`papers.content_hash` is a sha256 of the normalised title and abstract — the cheap "did the text
+change" check described above.
+
+**`paper_embeddings` is a separate table**, not a column on `papers`, so that re-embedding or
+changing model never rewrites paper rows, and a missing embedding is representable as a missing row
+rather than a NULL.
+
+Indexes: `published_at`, `primary_category` and `updated_at` on `papers`; `author_id` and
+`category_id` on the join tables, since the aggregations group on those rather than on `paper_id`;
+and HNSW on the embedding column.
+
+> The HNSW index is **not** buying speed at this corpus size. At ~1,200 vectors an exact scan is a
+> few milliseconds and has perfect recall, against a Gemini call of 500–2000 ms. It is there because
+> the corpus will not stay at 1,200, and it costs nothing to establish the pattern now. Stated
+> plainly rather than dressed up as a performance necessity.
+
+### Migrations
+
+Alembic, in `migrations/`. The first migration is written by hand rather than autogenerated:
+`CREATE EXTENSION IF NOT EXISTS vector` has to run *before* the `vector(384)` column can exist, and
+autogenerate knows about neither that nor the HNSW index.
+
+`docker compose up` runs a one-shot `migrate` service that brings the schema to head before the API
+starts, so a clean checkout needs no manual migration step. The integration tests migrate a
+throwaway database from scratch on every run, which is what proves the migration actually works
+rather than merely matching the models.
+
+```bash
+docker compose run --rm app alembic upgrade head      # manually, if you want
+docker compose run --rm app alembic downgrade base    # reverses cleanly
+```
 
 ## Aggregation API
 
@@ -292,6 +420,16 @@ _(grows as stages land)_
 - **The parser skips entries it cannot trust rather than failing loudly.** That is the right
   trade for a 100-entry page, but it means a systematic upstream change could quietly reduce
   the harvest. The skip count is logged at WARNING for exactly this reason.
+- **Author links are rewritten wholesale on revision.** When a paper changes, its author and
+  category join rows are deleted and reinserted rather than diffed. Simpler and correct, but it
+  churns rows that did not change; at 1,200 papers that is invisible, at 10 million it would
+  not be.
+- **Author rows are never garbage-collected.** A revision that drops an author removes the link
+  but leaves the author row, since they may appear on other papers. Nothing prunes authors who
+  end up on none.
+- **`paper_authors` is keyed on `(paper_id, author_id)`**, so a paper legitimately listing the
+  same name twice collapses to one row. Real but vanishingly rare, and the alternative is a
+  surrogate key that makes every other query worse.
 - Retrieval and aggregation are not yet built, so their limitations are not yet knowable. This
   list is filled in as each stage lands rather than written in advance.
 

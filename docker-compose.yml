@@ -21,6 +21,18 @@ services:
       retries: 10
       start_period: 10s
 
+  migrate:
+    # One-shot: brings the schema up to head, then exits. `app` waits for it to
+    # succeed, so `docker compose up` needs no manual migration step.
+    build: .
+    env_file:
+      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
   app:
     build: .
     env_file:
@@ -28,6 +40,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "${API_PORT:-8000}:8000"
     volumes:

@@ -4,6 +4,9 @@ import pytest
 
 from app.config import Settings
 
+# Re-exported so the integration tests can request them as ordinary fixtures.
+from .dbfixtures import database_url, db_session  # noqa: F401
+
 
 @pytest.fixture
 def settings(tmp_path) -> Settings:

@@ -334,13 +334,18 @@ class ArxivClient:
             start=start,
         )
 
-    def warm_cache(self, target_count: int | None = None, page_size: int | None = None) -> int:
+    def warm_cache(
+        self,
+        target_count: int | None = None,
+        page_size: int | None = None,
+        start: int = 0,
+    ) -> int:
         """Fetch and cache every page for the configured query. Returns entries seen.
 
         The point of the cache: pay the upstream cost once, then build and re-run
         ingestion as often as you like for free.
         """
-        return sum(page.entry_count for page in self.iter_pages(target_count, page_size))
+        return sum(page.entry_count for page in self.iter_pages(target_count, page_size, start))
 
     # -- pagination --------------------------------------------------------
 
@@ -348,12 +353,16 @@ class ArxivClient:
         self,
         target_count: int | None = None,
         page_size: int | None = None,
+        start: int = 0,
     ) -> Iterator[FeedPage]:
-        """Yield pages until `target_count` entries are seen or the feed runs out."""
+        """Yield pages until `target_count` entries are seen or the feed runs out.
+
+        `start` resumes from an offset — a failed run reports the one it died on,
+        and the pages before it are already cached, so resuming is cheap.
+        """
         target = target_count if target_count is not None else self._settings.arxiv_target_count
         size = page_size if page_size is not None else self._settings.arxiv_page_size
 
-        start = 0
         fetched = 0
         while fetched < target:
             want = min(size, target - fetched)

@@ -19,7 +19,8 @@ RUN mkdir -p app && touch app/__init__.py \
 # buys nothing.
 
 COPY app ./app
-# alembic.ini and migrations/ are copied here once the schema stage lands.
+COPY alembic.ini ./
+COPY migrations ./migrations
 
 # Run as a non-root user.
 RUN useradd --create-home --uid 1000 appuser && chown -R appuser:appuser /srv
