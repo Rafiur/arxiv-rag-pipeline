@@ -7,6 +7,7 @@ Every tunable in `.env.example` has a field here. Nothing in the codebase reads
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, field_validator
@@ -32,12 +33,22 @@ class Settings(BaseSettings):
     )
     arxiv_target_count: int = 1200
     arxiv_page_size: int = 100
-    arxiv_min_request_interval: float = 3.0
-    arxiv_max_attempts: int = 3
+    # 5s rather than the documented 3s minimum. The API has been returning 429s to
+    # clients honouring 3s, so the extra margin is cheap insurance: 12 requests for
+    # the full dataset is still under a minute either way.
+    arxiv_min_request_interval: float = 5.0
+    # Total attempts per page, first try included.
+    arxiv_max_retries: int = 5
+    # Throttle backoff starts here and doubles: 30s, 60s, 120s, 240s. Used only when
+    # the response carries no Retry-After header.
+    arxiv_backoff_base_seconds: float = 30.0
     # arXiv stalls for 10-20s before answering when it is throttling you, so the
     # read timeout has to be generous enough not to turn that into a transport error.
     arxiv_timeout: float = 60.0
     arxiv_contact_email: str | None = None
+    # Raw feed pages are written here on first fetch and re-read on later runs, so
+    # rebuilding the dataset during development costs no upstream requests at all.
+    arxiv_raw_cache_dir: Path = Path("data/raw")
 
     # --- Embeddings ---
     embedding_model: str = "BAAI/bge-small-en-v1.5"

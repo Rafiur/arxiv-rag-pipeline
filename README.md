@@ -16,7 +16,7 @@ that makes them true rather than being written ahead of the code.
 |---|---|
 | Project scaffold and tooling | done |
 | Docker Compose: Postgres + pgvector, app image | done |
-| arXiv API client — pagination, throttling, retries | done |
+| arXiv API client — pagination, throttling, 429 backoff, disk cache | done |
 | Atom parser and record normalisation | done |
 | Relational schema and migrations | pending |
 | Idempotent ingestion CLI | pending |
@@ -27,8 +27,9 @@ that makes them true rather than being written ahead of the code.
 
 ```
                  ┌───────────────────────┐
-  arXiv Atom API │  app/arxiv/client.py  │  throttle · retry · paginate
-  ──────────────▶│  app/arxiv/parser.py  │  Atom XML ──▶ PaperRecord
+  arXiv Atom API │  app/arxiv/client.py  │  throttle · 429 backoff · paginate
+  ──────────────▶│  app/arxiv/cache.py   │  raw pages ──▶ data/raw/{start}.xml
+                 │  app/arxiv/parser.py  │  Atom XML ──▶ PaperRecord
                  └───────────┬───────────┘
                              │
                  ┌───────────▼───────────┐
@@ -75,6 +76,9 @@ Check the arXiv client against the live API without touching the database:
 docker compose run --rm app python -m app.ingest.cli probe --pages 2 --page-size 5
 ```
 
+Pages fetched this way are cached under `data/raw/`, so running it again costs no upstream
+requests. Add `--refresh` to force a live fetch.
+
 Ingestion, the aggregation endpoints and `/ask` are documented as their stages land.
 
 ### Running the tests
@@ -106,7 +110,10 @@ must never be committed.
 | `ARXIV_CATEGORIES` | `cs.AI,cs.LG,cs.CL` | Comma-separated; becomes `cat:cs.AI OR cat:cs.LG OR …` |
 | `ARXIV_TARGET_COUNT` | `1200` | How many papers a full ingest aims for |
 | `ARXIV_PAGE_SIZE` | `100` | Entries per request; arXiv's own ceiling is higher but 100 is polite |
-| `ARXIV_MIN_REQUEST_INTERVAL` | `3.0` | Seconds between requests. arXiv asks for ≥3 |
+| `ARXIV_MIN_REQUEST_INTERVAL` | `5.0` | Seconds between requests. arXiv documents ≥3; we use 5 — see below |
+| `ARXIV_MAX_RETRIES` | `5` | Total attempts per page, first try included |
+| `ARXIV_BACKOFF_BASE_SECONDS` | `30` | Throttle backoff start; doubles each attempt. Ignored when `Retry-After` is sent |
+| `ARXIV_RAW_CACHE_DIR` | `data/raw` | Raw feed pages cached here so re-runs cost no upstream requests |
 | `ARXIV_CONTACT_EMAIL` | _(unset)_ | Optional; appended to the `User-Agent` |
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | fastembed model, 384-dim, ONNX, CPU |
 | `EMBEDDING_DIM` | `384` | Must match the `vector(N)` column; changing it needs a migration |
@@ -121,37 +128,98 @@ must never be committed.
 
 ## Ingesting from arXiv
 
-`app/arxiv/client.py` handles transport only. Three behaviours in it are deliberate:
+`app/arxiv/client.py` handles transport only: throttling, retries, pagination, caching. Turning a
+feed into records is the parser's job.
 
-**Throttling.** arXiv asks for no more than one request every three seconds. A monotonic-clock
-limiter sleeps the remainder before every request, retries included. The monotonic clock matters:
-the wall clock can jump backwards and would then let a burst through.
+**Throttling.** A monotonic-clock limiter spaces requests by `ARXIV_MIN_REQUEST_INTERVAL`, retries
+included, with one request in flight at a time — no threads, no `asyncio.gather`. The monotonic
+clock matters: the wall clock can jump backwards and would then let a burst through.
 
-**Retries that understand arXiv's failure modes.** The API intermittently returns an empty `<feed>`
-with HTTP 200, and — observed while building this — signals throttling with a **200 whose body is
-the plain text `Rate exceeded.`**, not an error status. "Did the body parse as an Atom feed" is
-therefore part of the success check, not just the status code. Transport errors, 5xx and 429 are
-retried over three attempts; a 4xx is raised immediately, because a malformed request does not
-improve on repetition.
+**Pagination.** `start` advances by the number of entries actually returned, not by the number
+requested, because arXiv sometimes returns fewer. `<opensearch:totalResults>` stops the loop.
 
-Backoff is split by cause, because arXiv's two failure modes have very different durations. A 5xx
-or a dropped connection gets plain exponential backoff (2s, 4s). A throttle response gets a **30s
-floor**, or whatever `Retry-After` says when the server sends one: measured against the live API,
-a 429 persists well past the documented three-second interval, and a 2s/4s backoff simply burns all
-three attempts inside the penalty window.
+**Sort order.** `sortBy=lastUpdatedDate&sortOrder=descending` rather than `submittedDate`, so that
+newly *revised* papers resurface alongside newly submitted ones — which is what the "support
+updating the dataset" requirement actually needs.
 
-**Empty is not failure.** A feed still empty after every attempt means end-of-results, which is how
-pagination terminates. Pagination advances `start` by the number of entries actually returned
-rather than by the number requested, because arXiv sometimes returns fewer.
+## Operating against an unreliable upstream
 
-Ingestion queries with `sortBy=lastUpdatedDate&sortOrder=descending` rather than `submittedDate`,
-so that newly *revised* papers resurface alongside newly submitted ones — which is what the
-"support updating the dataset" requirement actually needs.
+The arXiv API returned `429 Rate exceeded` for roughly eight continuous hours during development,
+including to requests spaced well beyond the documented one-every-three-seconds. This is a known
+server-side capacity condition rather than a per-client quota — arXiv describe "Rate exceeded" as a
+signal about total load on their infrastructure. Everything below is a response to behaviour
+observed against the live API, not to the documentation.
 
-**If you hit sustained 429s**, the endpoint has rate-limited your IP rather than your session, and
-it stays that way for a while — a single successful request is not a reliable sign that the limit
-has lifted. Waiting several minutes is the only fix; raising `ARXIV_MIN_REQUEST_INTERVAL` above the
-documented 3.0 helps avoid entering that state in the first place but does not shorten it.
+**What the API actually does when unhappy**
+
+| Observed | Consequence for the client |
+|---|---|
+| `429` with `content-type: text/html` and body `Rate exceeded.` | Status code alone is not enough; the body has to be checked |
+| **`200`** whose body is the plain text `Rate exceeded.` | "Did this parse as an Atom feed" is part of the success check |
+| No `Retry-After` header on the 429 | Backoff has to be chosen, not read off the response |
+| Empty `<feed>` with a `200`, intermittently | Indistinguishable from genuine end-of-results at a glance |
+| Cached (Fastly `X-Cache: HIT`) responses still served while origin refuses | A single successful request does **not** prove the limit has lifted |
+
+That last row cost the most time. A naive "is it back up yet?" probe against a common URL keeps
+returning `200` from the CDN edge while every uncached request is still refused. Any such check has
+to vary a parameter to force `X-Cache: MISS`, or it measures nothing.
+
+**What the client does about it**
+
+- **GET, never POST.** POST bypasses Fastly's cache and reaches the origin every time, which draws
+  429s far sooner. Every request here is a cache-friendly GET.
+- **One connection, 5-second spacing.** `ARXIV_MIN_REQUEST_INTERVAL` defaults to 5 rather than the
+  documented 3. Twelve requests for the full dataset is still under a minute, so the margin is
+  nearly free.
+- **Backoff split by cause.** A 5xx or dropped connection is usually transient and gets a short
+  2s/4s/8s ladder. A throttle response backs off from `ARXIV_BACKOFF_BASE_SECONDS` and doubles —
+  30s, 60s, 120s, 240s — or honours `Retry-After` when one is present. A 2s/4s backoff simply burns
+  every attempt inside the penalty window.
+- **A 4xx raises immediately.** A malformed request does not improve on repetition.
+- **A 429 is never treated as end-of-results.** See below — this is the important one.
+- **Raw pages are cached to disk.** See below.
+
+**The failure that matters is silent truncation, not crashing**
+
+Pagination ends when a page comes back empty. arXiv also returns empty feeds under load. So a
+sequence of "throttled, throttled, empty" during retries is entirely realistic — and if the client
+treats that final empty response as end-of-results, it stops, reports success, and hands the
+storage layer a dataset containing one page out of twelve. Nothing downstream can tell the
+difference between that and a genuinely small result set.
+
+This client therefore ends pagination **only when every attempt for a page came back empty**. If any
+attempt in the sequence was throttled or errored, it raises instead, carrying the offset it died on:
+
+```
+arXiv request failed after 5 attempts (start=700): http 429.
+Resume from start=700 once the API recovers.
+```
+
+A loud crash at page seven is recoverable. A quiet success with 8% of the data is not.
+`tests/test_arxiv_client.py` pins this behaviour directly — the regression test reproduces the
+429/429/empty sequence and asserts it raises.
+
+**Raw feed pages are cached to disk**
+
+The full dataset is about twelve successful requests. Everything after that — re-running ingestion,
+testing the wipe-and-reimport path, debugging the parser against real data — is re-parsing, not
+re-fetching. Without a cache, each of those is twelve more requests into a rate-limited API, which
+is exactly how an intermittent throttle becomes a blocked afternoon.
+
+Every page is written to `${ARXIV_RAW_CACHE_DIR}/{start}.xml` on first fetch and read back on later
+runs. `--refresh` bypasses the read and fetches live, still updating the cache for next time.
+
+A `manifest.json` beside the pages records the query they were fetched under — search query, page
+size, sort order. If the current settings disagree, the whole directory is discarded rather than
+serving pages from a different result set. That check is load-bearing: `probe --page-size 5` would
+otherwise leave five-entry pages that a later hundred-entry ingest would happily accept, silently
+ingesting 5% of each page.
+
+`data/` is gitignored. Delete it to force a full refetch.
+
+**If you hit sustained 429s**, waiting is the only fix — it is an IP-level condition on the API
+endpoint specifically (`arxiv.org` and the OAI-PMH endpoint kept answering normally throughout).
+Raising `ARXIV_MIN_REQUEST_INTERVAL` helps avoid entering that state; it does not shorten it.
 
 ## Preprocessing: Atom to records
 

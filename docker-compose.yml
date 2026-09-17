@@ -35,6 +35,9 @@ services:
       # without a rebuild. The image still contains a full copy for deployment.
       - ./app:/srv/app:ro
       - ./tests:/srv/tests:ro
+      # Raw feed pages live on the host, so the cache survives `--rm` runs and
+      # a rebuilt image. This is what makes re-ingesting cost zero requests.
+      - ./data:/srv/data
 
 volumes:
   pgdata:

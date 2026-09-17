@@ -11,36 +11,7 @@ import pytest
 
 from app.arxiv.client import ArxivClient, ArxivClientError, RateLimiter
 
-ATOM_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom"
-      xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
-  <opensearch:totalResults>{total}</opensearch:totalResults>
-  <opensearch:startIndex>{start}</opensearch:startIndex>
-  {entries}
-</feed>
-"""
-
-ENTRY = "<entry><id>http://arxiv.org/abs/2401.{n:05d}v1</id><title>Paper {n}</title></entry>"
-
-
-def feed(*, entries: int, total: int = 100, start: int = 0) -> str:
-    body = "\n".join(ENTRY.format(n=start + i) for i in range(entries))
-    return ATOM_TEMPLATE.format(total=total, start=start, entries=body)
-
-
-class FakeClock:
-    """A monotonic clock that only advances when something sleeps on it."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-        self.slept: list[float] = []
-
-    def monotonic(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.slept.append(seconds)
-        self.now += seconds
+from .helpers import FakeClock, feed
 
 
 def build_client(settings, handler, clock: FakeClock | None = None) -> ArxivClient:
@@ -153,7 +124,7 @@ def test_empty_feed_is_retried_then_reported_as_end_of_results(settings):
 
     page = build_client(settings, handler).fetch_page(start=0, max_results=10)
 
-    assert calls["n"] == 3  # arxiv_max_attempts
+    assert calls["n"] == 3  # arxiv_max_retries
     assert page.is_empty  # end of results, not an exception
 
 
@@ -357,3 +328,92 @@ def test_iter_pages_terminates_on_an_empty_feed(settings):
     pages = list(build_client(settings, handler).iter_pages(target_count=1000, page_size=10))
 
     assert len(pages) == 1
+
+
+# --- partial-dataset safety ------------------------------------------------
+#
+# The dangerous failure for this client is not crashing: it is stopping
+# pagination early and reporting a partial dataset as a complete one. Nothing
+# downstream can tell the difference, so these get their own section.
+
+
+def test_throttled_then_empty_feed_raises_instead_of_truncating(settings):
+    """A 429 followed by an empty feed must not read as end-of-results.
+
+    arXiv hands back empty feeds under load, so this exact sequence is realistic.
+    Treating the final empty attempt as "no more results" would silently ingest
+    one page of a thousand-paper dataset and report success.
+    """
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return httpx.Response(429, text="Rate exceeded.")
+        return httpx.Response(200, text=feed(entries=0, total=1000))
+
+    with pytest.raises(ArxivClientError, match="after 3 attempts"):
+        build_client(settings, handler).fetch_page(start=10, max_results=10)
+
+
+def test_iter_pages_raises_rather_than_returning_a_short_dataset(settings):
+    """The whole point: a mid-run throttle must not look like a finished run."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        start = int(request.url.params["start"])
+        if start == 0:
+            return httpx.Response(200, text=feed(entries=10, total=1000))
+        if handler.calls < 2:  # type: ignore[attr-defined]
+            handler.calls += 1  # type: ignore[attr-defined]
+            return httpx.Response(429, text="Rate exceeded.")
+        return httpx.Response(200, text=feed(entries=0, total=1000))
+
+    handler.calls = 0  # type: ignore[attr-defined]
+
+    with pytest.raises(ArxivClientError):
+        list(build_client(settings, handler).iter_pages(target_count=1000, page_size=10))
+
+
+def test_failure_reports_the_offset_so_the_run_can_be_resumed(settings):
+    client = build_client(settings, lambda r: httpx.Response(500, text="boom"))
+
+    with pytest.raises(ArxivClientError) as caught:
+        client.fetch_page(start=700, max_results=100)
+
+    assert caught.value.start == 700
+    assert "start=700" in str(caught.value)
+
+
+def test_only_an_unambiguous_empty_feed_ends_pagination(settings):
+    """Every attempt empty is genuinely end-of-results, and still returns a page."""
+    page = build_client(
+        settings, lambda r: httpx.Response(200, text=feed(entries=0, total=0))
+    ).fetch_page(start=0, max_results=10)
+
+    assert page.is_empty
+
+
+# --- throttle backoff ------------------------------------------------------
+
+
+def test_throttle_backoff_doubles_from_the_configured_base(settings):
+    clock = FakeClock()
+    client = build_client(settings, lambda r: httpx.Response(429, text="Rate exceeded."), clock)
+
+    with pytest.raises(ArxivClientError):
+        client.fetch_page(start=0, max_results=10)
+
+    # base 30 -> 30s then 60s; no sleep after the final attempt.
+    backoffs = [s for s in clock.slept if s >= 30.0]
+    assert backoffs == pytest.approx([30.0, 60.0])
+
+
+def test_server_errors_use_the_shorter_ladder_not_the_throttle_base(settings):
+    """A 5xx is usually transient; waiting 30s on it wastes a minute for nothing."""
+    clock = FakeClock()
+    client = build_client(settings, lambda r: httpx.Response(503), clock)
+
+    with pytest.raises(ArxivClientError):
+        client.fetch_page(start=0, max_results=10)
+
+    assert max(clock.slept) < 30.0

@@ -5,18 +5,27 @@ Turning a feed into records is `app/arxiv/parser.py`'s job, so this module only
 peeks at the XML far enough to answer two questions — how many entries came back,
 and how many exist in total — and hands the raw document on untouched.
 
-Three behaviours here are graded by the brief and worth reading closely:
+Four behaviours here matter, and all four were learned the hard way against the
+live API rather than read out of the docs:
 
-* **Throttle.** arXiv asks for no more than one request every 3 seconds, and means
-  it: two queries ten seconds apart during development still drew a throttle
-  response. A monotonic-clock limiter sleeps the remainder before every request,
-  retries included.
+* **Throttle.** arXiv documents one request per 3 seconds; this client spaces them
+  at 5, because the API has been returning 429s to clients honouring 3. A
+  monotonic-clock limiter sleeps the remainder before every request, retries
+  included. One request in flight at a time — no threads, no concurrency.
 * **Retries.** The API intermittently returns an empty `<feed>` with a 200. It also
   signals throttling with a 200 whose body is the plain text ``Rate exceeded.``
   rather than an error status, so "did this parse as XML" is part of the success
-  check, not just the status code.
-* **Empty is not failure.** A feed that is still empty after every attempt means
-  end-of-results, not an error — that is how pagination terminates.
+  check, not just the status code. Throttle responses back off from 30s and double.
+* **Empty is end-of-results only when it is unambiguous.** A feed still empty after
+  every attempt terminates pagination. But if *any* attempt in that sequence was
+  throttled or errored, it raises instead — returning an empty page there would
+  stop pagination early and report a partial dataset as a complete one, which is
+  much worse than crashing, because nothing looks wrong afterwards.
+* **Pages are cached to disk** (`app/arxiv/cache.py`). The full dataset is about
+  twelve requests; every re-run after that costs nothing upstream.
+
+Requests are always GET. POST bypasses arXiv's Fastly cache and reaches the origin
+every time, which draws 429s far sooner.
 """
 
 from __future__ import annotations
@@ -30,6 +39,7 @@ from dataclasses import dataclass
 import httpx
 
 from app import __version__
+from app.arxiv.cache import CacheKey, RawPageCache
 from app.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -43,13 +53,23 @@ _TOTAL_RESULTS_TAG = f"{{{OPENSEARCH_NS}}}totalResults"
 # Statuses worth trying again. Everything else in the 4xx range is our bug, not theirs.
 _RETRYABLE_STATUSES = frozenset({429})
 
-# Once arXiv decides you are over budget it stays annoyed for far longer than a
-# 2s/4s exponential backoff, so throttle responses get their own, much longer floor.
-_THROTTLE_BACKOFF_FLOOR = 30.0
+# `lastUpdatedDate` surfaces newly *revised* papers alongside newly submitted ones,
+# which is what "support updating the dataset" actually needs. Part of the cache key,
+# since pages fetched under a different ordering are a different result set.
+SORT_BY = "lastUpdatedDate"
+SORT_ORDER = "descending"
 
 
 class ArxivClientError(RuntimeError):
-    """The arXiv API could not be read successfully."""
+    """The arXiv API could not be read successfully.
+
+    Carries the offset the run died on, so a caller can resume from there rather
+    than starting the whole dataset again.
+    """
+
+    def __init__(self, message: str, *, start: int | None = None) -> None:
+        super().__init__(message)
+        self.start = start
 
 
 class _RetryableResponse(Exception):
@@ -68,14 +88,19 @@ class _RetryableResponse(Exception):
         self.throttled = throttled
         self.retry_after = retry_after
 
-    def backoff_seconds(self, attempt: int) -> float:
-        """How long to wait before the next attempt."""
+    def backoff_seconds(self, attempt: int, throttle_base: float) -> float:
+        """How long to wait before the next attempt.
+
+        Throttling and server errors get different curves. Once arXiv decides you
+        are over budget it stays annoyed for minutes, so a 429 backs off from
+        `throttle_base` and doubles — 30s, 60s, 120s, 240s. A 5xx or a dropped
+        connection is usually transient and gets the shorter 2s, 4s, 8s ladder.
+        """
         if self.retry_after is not None:
             return self.retry_after
-        exponential = 2.0**attempt
         if self.throttled:
-            return max(exponential, _THROTTLE_BACKOFF_FLOOR)
-        return exponential
+            return throttle_base * (2.0 ** (attempt - 1))
+        return 2.0**attempt
 
 
 @dataclass(frozen=True)
@@ -134,11 +159,17 @@ class ArxivClient:
         settings: Settings | None = None,
         *,
         client: httpx.Client | None = None,
+        cache: RawPageCache | None = None,
+        use_cache: bool = True,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._settings = settings or get_settings()
         self._sleep = sleep
+        self._cache = cache if cache is not None else self._build_cache()
+        # `--refresh` sets use_cache=False: skip *reading* the cache and go to the
+        # network, but still write what comes back, so the next run benefits.
+        self._read_cache = use_cache
         self._limiter = RateLimiter(
             self._settings.arxiv_min_request_interval,
             sleep=sleep,
@@ -149,6 +180,24 @@ class ArxivClient:
             timeout=self._settings.arxiv_timeout,
             follow_redirects=True,
         )
+
+    def _build_cache(self) -> RawPageCache | None:
+        directory = self._settings.arxiv_raw_cache_dir
+        if directory is None:
+            return None
+        return RawPageCache(
+            directory,
+            CacheKey(
+                search_query=self._settings.arxiv_search_query,
+                page_size=self._settings.arxiv_page_size,
+                sort_by=SORT_BY,
+                sort_order=SORT_ORDER,
+            ),
+        )
+
+    @property
+    def cache(self) -> RawPageCache | None:
+        return self._cache
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -173,35 +222,42 @@ class ArxivClient:
 
     def _params(self, start: int, max_results: int) -> dict[str, str | int]:
         return {
-            # `sortBy=lastUpdatedDate` surfaces newly *revised* papers alongside new
-            # ones, which is what "support updating the dataset" actually needs.
             "search_query": self._settings.arxiv_search_query,
             "start": start,
             "max_results": max_results,
-            "sortBy": "lastUpdatedDate",
-            "sortOrder": "descending",
+            "sortBy": SORT_BY,
+            "sortOrder": SORT_ORDER,
         }
 
     # -- fetching ----------------------------------------------------------
 
     def fetch_page(self, start: int, max_results: int) -> FeedPage:
-        """Fetch one page, retrying transient failures.
+        """Return one page, from cache when possible, otherwise from the API.
 
-        Returns an empty page when the feed is still empty after every attempt —
-        that is end-of-results, not an error. Raises `ArxivClientError` for
-        failures that are not the empty-feed case.
+        End-of-results is reported as an empty page, and **only** when every
+        attempt came back as an empty feed. If any attempt was throttled or
+        errored, that is a failure and it raises — because returning an empty
+        page there would stop pagination early and report a partial dataset as a
+        complete one, which is a far worse outcome than a loud crash.
         """
-        attempts = self._settings.arxiv_max_attempts
+        if self._cache is not None and self._read_cache:
+            cached = self._cache.read(start, page_size=max_results)
+            if cached is not None:
+                return _page_from_xml(cached, start)
+
+        attempts = self._settings.arxiv_max_retries
+        throttle_base = self._settings.arxiv_backoff_base_seconds
         last_reason = "no attempts made"
-        saw_empty_feed = False
+        # Stays true only while every failure is an empty feed.
+        only_empty_feeds = True
 
         for attempt in range(1, attempts + 1):
             self._limiter.wait()
             try:
-                return self._attempt(start, max_results)
+                page = self._attempt(start, max_results)
             except _RetryableResponse as exc:
                 last_reason = str(exc)
-                saw_empty_feed = exc.empty_feed
+                only_empty_feeds = only_empty_feeds and exc.empty_feed
                 logger.warning(
                     "arxiv fetch attempt %d/%d failed (start=%d): %s",
                     attempt,
@@ -212,15 +268,25 @@ class ArxivClient:
                 if attempt < attempts:
                     # Backoff on top of the throttle; the limiter still applies
                     # its own interval before the next request goes out.
-                    self._sleep(exc.backoff_seconds(attempt))
+                    self._sleep(exc.backoff_seconds(attempt, throttle_base))
+                continue
 
-        if saw_empty_feed:
-            logger.info("empty feed after %d attempts at start=%d; treating as end of results",
-                        attempts, start)
+            if self._cache is not None:
+                self._cache.write(start, page.raw_xml, page_size=max_results)
+            return page
+
+        if only_empty_feeds:
+            logger.info(
+                "empty feed after %d attempts at start=%d; treating as end of results",
+                attempts,
+                start,
+            )
             return FeedPage(raw_xml="", total_results=0, entry_count=0, start=start)
 
         raise ArxivClientError(
-            f"arXiv request failed after {attempts} attempts (start={start}): {last_reason}"
+            f"arXiv request failed after {attempts} attempts (start={start}): {last_reason}. "
+            f"Resume from start={start} once the API recovers.",
+            start=start,
         )
 
     def _attempt(self, start: int, max_results: int) -> FeedPage:
@@ -268,6 +334,14 @@ class ArxivClient:
             start=start,
         )
 
+    def warm_cache(self, target_count: int | None = None, page_size: int | None = None) -> int:
+        """Fetch and cache every page for the configured query. Returns entries seen.
+
+        The point of the cache: pay the upstream cost once, then build and re-run
+        ingestion as often as you like for free.
+        """
+        return sum(page.entry_count for page in self.iter_pages(target_count, page_size))
+
     # -- pagination --------------------------------------------------------
 
     def iter_pages(
@@ -304,6 +378,27 @@ class ArxivClient:
             if page.total_results and start >= page.total_results:
                 logger.info("reached the end of the result set (%d)", page.total_results)
                 return
+
+
+def _page_from_xml(xml: str, start: int) -> FeedPage:
+    """Rebuild a `FeedPage` from stored XML.
+
+    Used for cached pages, which have already passed the live validation in
+    `_attempt` — a cached page that no longer parses is a corrupt file, not a
+    throttle, so it raises rather than retrying.
+    """
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise ArxivClientError(
+            f"cached page for start={start} is not valid XML: {exc}", start=start
+        ) from exc
+    return FeedPage(
+        raw_xml=xml,
+        total_results=_read_total_results(root),
+        entry_count=len(root.findall(_ENTRY_TAG)),
+        start=start,
+    )
 
 
 def _read_retry_after(response: httpx.Response) -> float | None:

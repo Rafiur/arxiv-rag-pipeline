@@ -1,6 +1,9 @@
 # secrets — .env.example carries key names only, never values
 .env
 
+# cached raw arXiv feed pages; regenerate with `ingest --refresh`
+data/
+
 # python
 __pycache__/
 *.py[cod]

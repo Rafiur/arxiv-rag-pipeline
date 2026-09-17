@@ -37,6 +37,11 @@ def probe(
         None,
         help="Write the first page's raw Atom XML here (used as the parser test fixture).",
     ),
+    refresh: bool = typer.Option(
+        False,
+        "--refresh",
+        help="Ignore cached pages and fetch live. The cache is still updated.",
+    ),
 ) -> None:
     """Fetch live pages from arXiv and report what came back.
 
@@ -47,12 +52,14 @@ def probe(
 
     typer.echo(f"query      : {settings.arxiv_search_query}")
     typer.echo(f"endpoint   : {settings.arxiv_api_url}")
+    suffix = "  (bypassed by --refresh)" if refresh else ""
+    typer.echo(f"cache      : {settings.arxiv_raw_cache_dir}{suffix}")
 
     fetched = 0
     saved = False
 
     try:
-        with ArxivClient(settings) as client:
+        with ArxivClient(settings, use_cache=not refresh) as client:
             typer.echo(f"user-agent : {client.user_agent}")
             typer.echo("")
             for index, page in enumerate(
