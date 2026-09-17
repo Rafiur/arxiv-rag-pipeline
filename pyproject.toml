@@ -49,8 +49,17 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.flake8-bugbear]
-# Typer's whole API is calls in argument defaults; B008 is a false positive there.
-extend-immutable-calls = ["typer.Option", "typer.Argument"]
+# Typer and FastAPI both express their APIs as calls in argument defaults;
+# B008 is a false positive for both.
+extend-immutable-calls = [
+    "typer.Option",
+    "typer.Argument",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Body",
+    "fastapi.Header",
+    "fastapi.Depends",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

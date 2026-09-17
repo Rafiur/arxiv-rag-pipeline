@@ -48,3 +48,17 @@ def session_scope(database_url: str | None = None) -> Iterator[Session]:
         raise
     finally:
         session.close()
+
+
+def get_session(database_url: str | None = None) -> Iterator[Session]:
+    """FastAPI dependency: one session per request.
+
+    Deliberately not `session_scope`. Read endpoints have nothing to commit, and a
+    request that raises should surface the error rather than have a context manager
+    swallow it into a rollback — FastAPI's exception handlers deal with that.
+    """
+    session = get_session_factory(database_url)()
+    try:
+        yield session
+    finally:
+        session.close()

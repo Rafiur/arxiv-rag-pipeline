@@ -20,7 +20,7 @@ that makes them true rather than being written ahead of the code.
 | Atom parser and record normalisation | done |
 | Relational schema and migrations | done |
 | Idempotent ingestion CLI | done |
-| Aggregation API | pending |
+| Aggregation API | done |
 | RAG: embed, retrieve, rerank, answer | pending |
 
 ## Architecture
@@ -47,7 +47,7 @@ that makes them true rather than being written ahead of the code.
  ┌─────────▼─────────┐              ┌──────────▼──────────┐
  │  GET /stats/*     │              │  POST /ask          │
  │  GROUP BY in SQL  │              │  retrieve → rerank  │
- │      (pending)    │              │  → answer (pending) │
+ │  GET /health      │              │  → answer (pending) │
  └───────────────────┘              └─────────────────────┘
 ```
 
@@ -82,7 +82,8 @@ docker compose run --rm app python -m app.ingest.cli probe --pages 2 --page-size
 Pages fetched this way are cached under `data/raw/`, so running it again costs no upstream
 requests. Add `--refresh` to force a live fetch.
 
-Ingestion, the aggregation endpoints and `/ask` are documented as their stages land.
+The aggregation endpoints are documented under [Aggregation API](#aggregation-api); `/ask`
+lands with the RAG stage.
 
 ### Running the tests
 
@@ -383,7 +384,117 @@ docker compose run --rm app alembic downgrade base    # reverses cleanly
 
 ## Aggregation API
 
-_(pending)_
+Start the stack and the API is on `http://localhost:${API_PORT:-8000}`, with interactive docs at
+`/docs`.
+
+**Every figure here is computed by Postgres.** The brief requires aggregations be computed in the
+database rather than recomputed from the arXiv feed, so each endpoint is a `GROUP BY` — including
+the median, which uses `percentile_cont` rather than sorting a list in Python. The emitted SQL for
+`authors-per-paper`, for example:
+
+```sql
+SELECT CAST(avg(anon_1.n) AS FLOAT),
+       CAST(percentile_cont(0.5) WITHIN GROUP (ORDER BY anon_1.n ASC) AS FLOAT)
+FROM (SELECT papers.id, count(paper_authors.author_id) AS n
+      FROM papers LEFT OUTER JOIN paper_authors ON paper_authors.paper_id = papers.id
+      GROUP BY papers.id) AS anon_1
+```
+
+### `GET /health`
+
+```bash
+curl -s localhost:8000/health
+```
+```json
+{
+  "status": "ok",
+  "database": "up",
+  "papers": 5,
+  "embedded": 0,
+  "awaiting_embedding": 5,
+  "embedding_model": "BAAI/bge-small-en-v1.5",
+  "version": "0.1.0"
+}
+```
+
+Returns **503** when the database is unreachable. A 200 carrying `"database": "down"` would be a
+health check that never fails.
+
+### `GET /stats/top-categories?limit=10`
+
+```bash
+curl -s "localhost:8000/stats/top-categories?limit=5"
+```
+```json
+[
+  {"code": "cs.LG", "paper_count": 4},
+  {"code": "cs.AI", "paper_count": 3},
+  {"code": "cs.CL", "paper_count": 3},
+  {"code": "cs.CV", "paper_count": 1},
+  {"code": "math.OC", "paper_count": 1}
+]
+```
+
+### `GET /stats/top-authors?limit=10`
+
+```bash
+curl -s "localhost:8000/stats/top-authors?limit=3"
+```
+```json
+[
+  {"full_name": "Andrew Ilyas", "paper_count": 1},
+  {"full_name": "David P. Woodruff", "paper_count": 1},
+  {"full_name": "Haomin Zheng", "paper_count": 1}
+]
+```
+
+Counts are only as good as author identity, which arXiv supplies as a display name and nothing
+else — see [Known limitations](#known-limitations).
+
+### `GET /stats/authors-per-paper`
+
+```bash
+curl -s localhost:8000/stats/authors-per-paper
+```
+```json
+{
+  "average": 4.6,
+  "median": 5.0,
+  "histogram": [
+    {"author_count": 3, "papers": 1},
+    {"author_count": 4, "papers": 1},
+    {"author_count": 5, "papers": 2},
+    {"author_count": 6, "papers": 1}
+  ]
+}
+```
+
+Papers with no authors are counted as zero rather than dropped — omitting them would quietly raise
+the average.
+
+### `GET /stats/papers-over-time`
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `granularity` | `month` | `month` or `year`; anything else is a 422 |
+| `category` | — | Restrict to one code, e.g. `cs.AI` |
+| `from` / `to` | — | Inclusive date bounds |
+| `primary_only` | `false` | Count each paper only under its primary category |
+
+```bash
+curl -s "localhost:8000/stats/papers-over-time?granularity=month&category=cs.LG"
+```
+```json
+[
+  {"period": "2026-09-01", "category": "cs.LG", "count": 4}
+]
+```
+
+**A paper is counted under every category it belongs to**, so the series sum to more than the paper
+count — five papers produce twelve category-months above. That is the correct reading of "paper
+count by category" for a corpus where papers are genuinely multi-category, and it is why
+`paper_categories` exists; counting only `papers.primary_category` would make the join table
+decorative here. Pass `primary_only=true` for the partition that sums to the paper count.
 
 ## RAG: retrieval design and threshold calibration
 
@@ -404,6 +515,10 @@ Where the brief left room, the interpretation is recorded here rather than chose
   `cat:cs.AI+OR+cat:cs.LG`, where `+` is an already-encoded space. Passing a literal `+` through an
   HTTP client percent-escapes it to `%2B` and silently changes the query, so the client builds
   `cat:cs.AI OR cat:cs.LG` and lets the client encode it.
+- **`papers-over-time` counts a paper under every category it belongs to**, so the series sum
+  to more than the paper count. The alternative — counting only the primary category — makes
+  `paper_categories` decorative for the one endpoint that most needs it. `primary_only=true`
+  gives the clean partition for callers who want totals that reconcile.
 - **Comments in `.env.example` sit on their own lines.** The file is read both by Docker Compose's
   `env_file` and by python-dotenv, and trailing `# …` on a value line is not portable between them.
 
@@ -430,8 +545,13 @@ _(grows as stages land)_
 - **`paper_authors` is keyed on `(paper_id, author_id)`**, so a paper legitimately listing the
   same name twice collapses to one row. Real but vanishingly rare, and the alternative is a
   surrogate key that makes every other query worse.
-- Retrieval and aggregation are not yet built, so their limitations are not yet knowable. This
-  list is filled in as each stage lands rather than written in advance.
+- **The API has no authentication and no rate limiting.** Fine for an assessment running on
+  localhost; not something to expose. `limit` parameters are bounded so a caller cannot ask
+  for an unbounded scan, but that is the only guard.
+- **`top-authors` inherits the author-identity problem above** — the counts are as approximate
+  as the name normalisation is.
+- Retrieval is not yet built, so its limitations are not yet knowable. This list is filled in
+  as each stage lands rather than written in advance.
 
 ## What I would improve with more time
 
