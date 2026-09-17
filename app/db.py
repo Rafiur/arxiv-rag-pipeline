@@ -20,11 +20,32 @@ from app.config import get_settings
 def get_engine(database_url: str | None = None) -> Engine:
     """One engine per URL, reused across calls.
 
-    `pool_pre_ping` because the CLI can sit idle through a long throttle backoff
-    and come back to a connection Postgres has since closed.
+    The pool is configured rather than left to defaults, because two of those
+    defaults are liabilities here:
+
+    * `pool_recycle` defaults to -1 — connections are never retired. Anything
+      between the app and Postgres with an idle timeout (a proxy, a NAT table,
+      the server itself) will drop them silently, and the application finds out
+      as an error on a later query. Recycling under that horizon avoids it.
+    * `pool_pre_ping` defaults to off. It costs a trivial round trip per checkout
+      and turns a dropped connection into a transparent reconnect instead of a
+      failed request. The ingest CLI can sit idle through a 240-second throttle
+      backoff, which is exactly when a connection goes stale.
+
+    Size and overflow are explicit so the connection ceiling is a stated number
+    rather than a framework default nobody has looked at.
     """
-    url = database_url or get_settings().database_url
-    return create_engine(url, pool_pre_ping=True, future=True)
+    settings = get_settings()
+    url = database_url or settings.database_url
+    return create_engine(
+        url,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout,
+        pool_recycle=settings.db_pool_recycle,
+        pool_pre_ping=True,
+        future=True,
+    )
 
 
 @lru_cache

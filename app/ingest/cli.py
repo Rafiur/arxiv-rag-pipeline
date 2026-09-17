@@ -5,9 +5,8 @@ Four commands:
 * `probe`  — exercise the arXiv client without touching the database
 * `ingest` — fetch, parse and upsert; safe to re-run
 * `reset`  — wipe the dataset so a fresh import can be run from scratch
-* `status` — what is currently stored
-
-`reindex` joins them when embeddings land.
+* `status`  — what is currently stored
+* `reindex` — embed papers that need it
 """
 
 from __future__ import annotations
@@ -266,6 +265,37 @@ def _date(value) -> str:
 
 def _stamp(value) -> str:
     return value.isoformat(timespec="seconds") if value else "-"
+
+
+@app.command()
+def reindex(
+    rebuild: bool = typer.Option(
+        False, "--all", help="Re-embed every paper, not just those needing it."
+    ),
+    batch_size: int = typer.Option(64, min=1, max=512, help="Papers per embedding batch."),
+) -> None:
+    """Generate embeddings for papers that need them.
+
+    Incremental by default: a paper is embedded when it has no vector, when its
+    text has changed since the vector was made, or when the vector came from a
+    different model. So re-running after an ingest touches only what moved.
+    """
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    # Imported here rather than at module scope: loading fastembed pulls in
+    # onnxruntime, and `ingest`/`reset`/`status` should not pay for that.
+    from app.rag.indexer import reindex as run_reindex
+
+    typer.echo(f"model : {settings.embedding_model}")
+    typer.echo("")
+
+    with session_scope() as session:
+        stats = run_reindex(session, batch_size=batch_size, rebuild=rebuild)
+
+    width = max(len(label) for label, _ in stats.as_rows())
+    for label, value in stats.as_rows():
+        typer.echo(f"  {label:<{width}}  {value}")
 
 
 if __name__ == "__main__":

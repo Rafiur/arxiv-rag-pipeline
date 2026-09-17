@@ -7,15 +7,17 @@ A factory plus a module-level `app`, because `docker-compose.yml` runs
 from __future__ import annotations
 
 import logging
+import time
+import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import __version__
-from app.api import routes_health, routes_stats
+from app.api import routes_ask, routes_health, routes_stats
 from app.config import get_settings
-from app.logging_conf import configure_logging
+from app.logging_conf import configure_logging, request_id_var
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +39,42 @@ def create_app() -> FastAPI:
         description=DESCRIPTION,
     )
 
+    @application.middleware("http")
+    async def _request_id(request: Request, call_next):
+        """Tag every log line from this request, and hand the id back.
+
+        An inbound `X-Request-ID` is honoured so a caller can correlate across
+        services; otherwise one is minted here.
+        """
+        incoming = request.headers.get("X-Request-ID")
+        request_id = incoming or uuid.uuid4().hex[:12]
+        token = request_id_var.set(request_id)
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            response.headers["X-Request-ID"] = request_id
+            # Logged inside the try, so the context var is still set and this
+            # line carries the request id like every other line from the request.
+            logger.info(
+                "%s %s -> %d",
+                request.method,
+                request.url.path,
+                response.status_code,
+                extra={
+                    "http_method": request.method,
+                    "path": request.url.path,
+                    "status": response.status_code,
+                    "duration_ms": round(elapsed_ms, 1),
+                },
+            )
+            return response
+        finally:
+            request_id_var.reset(token)
+
     application.include_router(routes_health.router)
     application.include_router(routes_stats.router)
+    application.include_router(routes_ask.router)
 
     @application.exception_handler(SQLAlchemyError)
     async def _database_error(request: Request, exc: SQLAlchemyError) -> JSONResponse:

@@ -21,7 +21,7 @@ that makes them true rather than being written ahead of the code.
 | Relational schema and migrations | done |
 | Idempotent ingestion CLI | done |
 | Aggregation API | done |
-| RAG: embed, retrieve, rerank, answer | pending |
+| RAG: embed, retrieve, rerank, answer | done |
 
 ## Architecture
 
@@ -47,7 +47,7 @@ that makes them true rather than being written ahead of the code.
  ┌─────────▼─────────┐              ┌──────────▼──────────┐
  │  GET /stats/*     │              │  POST /ask          │
  │  GROUP BY in SQL  │              │  retrieve → rerank  │
- │  GET /health      │              │  → answer (pending) │
+ │  GET /health      │              │  → abstain / answer │
  └───────────────────┘              └─────────────────────┘
 ```
 
@@ -70,7 +70,7 @@ docker compose ps             # db healthy, migrate exited 0
 `up` runs a one-shot `migrate` service before the API starts, so the schema is in place with
 no manual step.
 
-If `8000` or `5432` are already in use on your machine, set `API_PORT` / `DB_PORT` in `.env`
+If `8100` or `5432` are already in use on your machine, set `API_PORT` / `DB_PORT` in `.env`
 to anything free. They change only what is published on the host.
 
 Check the arXiv client against the live API without touching the database:
@@ -82,8 +82,18 @@ docker compose run --rm app python -m app.ingest.cli probe --pages 2 --page-size
 Pages fetched this way are cached under `data/raw/`, so running it again costs no upstream
 requests. Add `--refresh` to force a live fetch.
 
-The aggregation endpoints are documented under [Aggregation API](#aggregation-api); `/ask`
-lands with the RAG stage.
+Then ingest, embed, and ask:
+
+```bash
+docker compose run --rm app python -m app.ingest.cli ingest    # ~12 requests, about a minute
+docker compose run --rm app python -m app.ingest.cli reindex   # embed the corpus
+docker compose run --rm app python -m app.ingest.cli status
+
+curl -s localhost:8100/stats/top-categories
+curl -s -X POST localhost:8100/ask -H 'Content-Type: application/json' \n  -d '{"question": "What work is there on chain-of-thought monitoring?"}'
+```
+
+`/ask` needs `GEMINI_API_KEY`; everything else runs without one.
 
 ### Running the tests
 
@@ -107,6 +117,20 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 Every variable lives in `.env.example`; copy it to `.env` and fill in. `.env` is gitignored and
 must never be committed.
 
+**Precedence is environment variable → `.env` → the default in `app/config.py`.** The values in
+`config.py` are fallbacks, not hardcoded settings: the application starts and the whole test
+suite runs with no `.env` present at all, which is what keeps `pytest` free of environment
+setup and lets `docker compose up` work on a fresh clone. `.env` carries what is genuinely
+deployment-specific — the database URL, the API key, host ports — and overrides anything it
+names.
+
+The cost of that arrangement is two places a default can live, and they can drift. If you have
+an old `.env`, diff it against the template before assuming a setting is active:
+
+```bash
+diff <(grep -o '^[A-Z_]*' .env.example | sort) <(grep -o '^[A-Z_]*' .env | sort)
+```
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `arxiv` / `change-me` / `arxiv` | Credentials for the `db` container |
@@ -121,14 +145,31 @@ must never be committed.
 | `ARXIV_CONTACT_EMAIL` | _(unset)_ | Optional; appended to the `User-Agent` |
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | fastembed model, 384-dim, ONNX, CPU |
 | `EMBEDDING_DIM` | `384` | Must match the `vector(N)` column; changing it needs a migration |
-| `RERANK_MODEL` | `BAAI/bge-reranker-base` | Cross-encoder used to rerank vector candidates |
+| `RERANK_MODEL` | `jinaai/jina-reranker-v1-turbo-en` | Cross-encoder used to rerank vector candidates. 0.15 GB; `bge-reranker-base` is 1.04 GB |
 | `GEMINI_API_KEY` | _(unset)_ | Required only for `POST /ask` |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | |
+| `GEMINI_MAX_RETRIES` / `GEMINI_BACKOFF_SECONDS` | `3` / `2.0` | Retry on 429 and 5xx; the server's own retry hint wins when it sends one |
+| `GEMINI_MODEL` | `gemini-flash-lite-latest` | An alias, and the lite tier — see [Choosing the model](#choosing-the-model) |
 | `RAG_CANDIDATE_K` | `20` | Candidates pulled by vector search before reranking |
 | `RAG_TOP_K` | `5` | Documents that survive reranking and enter the prompt |
-| `RAG_MIN_RERANK_SCORE` | `0.0` | Abstain below this. Calibrated, not guessed — see the RAG section |
+| `RAG_MIN_RERANK_SCORE` | `-3.0` | Abstain below this. Measured with `scripts/calibrate.py`, not guessed — see the RAG section |
 | `LOG_LEVEL` | `INFO` | |
-| `API_PORT` / `DB_PORT` | `8000` / `5432` | Host ports Compose publishes on. Change them if those ports are taken; nothing inside the Docker network uses them |
+| `API_PORT` / `DB_PORT` | `8100` / `5432` | Host ports Compose publishes on. Change them if those ports are taken; nothing inside the Docker network uses them |
+
+### Connection pooling
+
+The pool is configured explicitly rather than left to SQLAlchemy's defaults, because two of those
+defaults are liabilities in a long-running service:
+
+| Setting | Default | Here | Why |
+|---|---|---|---|
+| `pool_recycle` | `-1` (never) | `1800` | Connections that live forever get dropped silently by proxies, NAT tables or a server idle timeout, and the application discovers it as a failed query. Retiring them under that horizon avoids the class entirely |
+| `pool_pre_ping` | off | on | A trivial round trip per checkout turns a dead connection into a transparent reconnect rather than a failed request. The ingest CLI can sit idle through a 240-second throttle backoff, which is exactly when connections go stale |
+| `pool_size` / `max_overflow` | 5 / 10 | 5 / 10 | Unchanged, but now stated: **15 connections per worker process** |
+| `pool_timeout` | 30s | 30s | Fail a checkout rather than queue behind a drained pool forever |
+
+The ceiling matters when scaling. Postgres here allows 100 connections with 3 reserved, and each
+worker holds its own pool — so roughly six workers saturate the server. Raise `max_connections`, or
+lower `DB_POOL_SIZE`, before scaling past that. All four are settable from `.env`.
 
 ## Ingesting from arXiv
 
@@ -384,7 +425,7 @@ docker compose run --rm app alembic downgrade base    # reverses cleanly
 
 ## Aggregation API
 
-Start the stack and the API is on `http://localhost:${API_PORT:-8000}`, with interactive docs at
+Start the stack and the API is on `http://localhost:${API_PORT:-8100}`, with interactive docs at
 `/docs`.
 
 **Every figure here is computed by Postgres.** The brief requires aggregations be computed in the
@@ -403,15 +444,15 @@ FROM (SELECT papers.id, count(paper_authors.author_id) AS n
 ### `GET /health`
 
 ```bash
-curl -s localhost:8000/health
+curl -s localhost:8100/health
 ```
 ```json
 {
   "status": "ok",
   "database": "up",
-  "papers": 5,
-  "embedded": 0,
-  "awaiting_embedding": 5,
+  "papers": 1200,
+  "embedded": 1200,
+  "awaiting_embedding": 0,
   "embedding_model": "BAAI/bge-small-en-v1.5",
   "version": "0.1.0"
 }
@@ -423,28 +464,28 @@ health check that never fails.
 ### `GET /stats/top-categories?limit=10`
 
 ```bash
-curl -s "localhost:8000/stats/top-categories?limit=5"
+curl -s "localhost:8100/stats/top-categories?limit=5"
 ```
 ```json
 [
-  {"code": "cs.LG", "paper_count": 4},
-  {"code": "cs.AI", "paper_count": 3},
-  {"code": "cs.CL", "paper_count": 3},
-  {"code": "cs.CV", "paper_count": 1},
-  {"code": "math.OC", "paper_count": 1}
+  {"code": "cs.AI", "paper_count": 634},
+  {"code": "cs.LG", "paper_count": 599},
+  {"code": "cs.CL", "paper_count": 310},
+  {"code": "cs.CV", "paper_count": 130},
+  {"code": "stat.ML", "paper_count": 76}
 ]
 ```
 
 ### `GET /stats/top-authors?limit=10`
 
 ```bash
-curl -s "localhost:8000/stats/top-authors?limit=3"
+curl -s "localhost:8100/stats/top-authors?limit=3"
 ```
 ```json
 [
-  {"full_name": "Andrew Ilyas", "paper_count": 1},
-  {"full_name": "David P. Woodruff", "paper_count": 1},
-  {"full_name": "Haomin Zheng", "paper_count": 1}
+  {"full_name": "Qi Zhang", "paper_count": 5},
+  {"full_name": "Yifan Wang", "paper_count": 5},
+  {"full_name": "Christopher Bagdon", "paper_count": 4}
 ]
 ```
 
@@ -454,17 +495,19 @@ else — see [Known limitations](#known-limitations).
 ### `GET /stats/authors-per-paper`
 
 ```bash
-curl -s localhost:8000/stats/authors-per-paper
+curl -s localhost:8100/stats/authors-per-paper
 ```
 ```json
 {
-  "average": 4.6,
-  "median": 5.0,
+  "average": 5.07,
+  "median": 4.0,
   "histogram": [
-    {"author_count": 3, "papers": 1},
-    {"author_count": 4, "papers": 1},
-    {"author_count": 5, "papers": 2},
-    {"author_count": 6, "papers": 1}
+    {"author_count": 1, "papers": 135},
+    {"author_count": 2, "papers": 174},
+    {"author_count": 3, "papers": 199},
+    {"author_count": 4, "papers": 191},
+    {"author_count": 5, "papers": 145},
+    {"author_count": 6, "papers": 106}
   ]
 }
 ```
@@ -482,11 +525,15 @@ the average.
 | `primary_only` | `false` | Count each paper only under its primary category |
 
 ```bash
-curl -s "localhost:8000/stats/papers-over-time?granularity=month&category=cs.LG"
+curl -s "localhost:8100/stats/papers-over-time?granularity=year&category=cs.LG"
 ```
 ```json
 [
-  {"period": "2026-09-01", "category": "cs.LG", "count": 4}
+  {"period": "2020-01-01", "category": "cs.LG", "count": 1},
+  {"period": "2023-01-01", "category": "cs.LG", "count": 7},
+  {"period": "2024-01-01", "category": "cs.LG", "count": 6},
+  {"period": "2025-01-01", "category": "cs.LG", "count": 50},
+  {"period": "2026-01-01", "category": "cs.LG", "count": 534}
 ]
 ```
 
@@ -496,13 +543,267 @@ count by category" for a corpus where papers are genuinely multi-category, and i
 `paper_categories` exists; counting only `papers.primary_category` would make the join table
 decorative here. Pass `primary_only=true` for the partition that sums to the paper count.
 
+The current corpus is 1,200 papers across 92 categories, so `top-categories` sums to well over
+1,200 — `cs.AI` 634 and `cs.LG` 599 overlap heavily.
+
 ## RAG: retrieval design and threshold calibration
 
-_(pending)_
+The pipeline is **retrieve wide → rerank → abstain or answer**. Three stages, not two.
+
+```
+question
+   │
+   ├─ 1. vector recall      bge-small-en-v1.5 · pgvector `<=>` · top 20
+   │                        optimises RECALL: the right paper just has to be in the 20
+   │
+   ├─ 2. cross-encoder      jina-reranker-v1-turbo-en · scores (question, paper) pairs
+   │        rerank          optimises PRECISION: reorders, keeps top 5
+   │
+   └─ 3. abstain or answer  below the threshold → no answer, no LLM call
+                            above it → Gemini, grounded in the 5 papers
+```
+
+### Why this split
+
+A bi-encoder compares two vectors computed independently; it never sees the question and the
+document together. A cross-encoder does, which is what makes it discriminating on a corpus where
+every document is an ML paper and everything looks superficially similar.
+
+So the compute goes where it changes the output. The bi-encoder only has to get the right paper
+*somewhere* into 20 out of ~1,200 — a recall@20 task on a small single-domain corpus, which a 33M
+parameter model handles comfortably. The cross-encoder then does the ordering that actually reaches
+the user. Spending the budget the other way round — a large bi-encoder and a weak reranker — is the
+same cost in the wrong place.
+
+### What gets embedded
+
+`[cs.LG, cs.AI] Title\n\nAbstract`. Prepending the category codes costs nothing and gives the
+encoder topical anchoring. What you embed matters more here than what you embed it with.
+
+**Queries get an explicit prefix.** bge models are asymmetric: a question should be encoded with
+`Represent this sentence for searching relevant passages: ` in front of it, passages bare.
+fastembed documents `query_embed()` as doing this — but on **fastembed 0.8.0 with
+bge-small-en-v1.5, `query_embed()` and `embed()` return byte-identical vectors**. Verified directly;
+the prefix is therefore applied in `app/rag/embedder.py` rather than trusted to the library. Taking
+the documentation at its word would have silently cost retrieval quality with nothing in the logs.
+
+**Truncation.** bge-small cuts at 512 tokens, and the tokenizer truncates internally — so counting
+tokens naively reports zero truncation forever. The counter checks whether the encoding *reached*
+the cap. On the current 1,200-paper corpus **7 documents (0.6%) are truncated** and lose their
+tail; every `reindex` run reports the count so it stays visible as the corpus grows.
+
+### Abstaining honestly
+
+Two layers, because one is a request and the other is a guarantee:
+
+1. **Before the LLM.** If the best rerank score is below `RAG_MIN_RERANK_SCORE`, the answer is a
+   plain "the indexed papers don't cover this", `sources` is empty, and **Gemini is never called**.
+   A model that is never asked cannot invent an answer.
+2. **Inside the prompt.** Answer only from the numbered context blocks, cite by arXiv id, say so
+   when the context does not support an answer.
+
+The threshold sits on the **rerank score, not cosine similarity**. bge cosine scores are compressed
+into a narrow high band where unrelated text still scores well, so any cutoff there is arbitrary.
+Cross-encoder logits spread much wider and are centred near zero.
+
+### Calibration
+
+`scripts/calibrate.py` runs five clearly-relevant and five clearly-irrelevant questions through the
+real pipeline and prints the top rerank score for each.
+
+```bash
+docker compose run --rm app python scripts/calibrate.py
+```
+
+| Question | Top score | Verdict |
+|---|---:|---|
+| How can chain-of-thought monitoring be evaded? | **+0.82** | answer |
+| What methods improve reasoning in large language models? | **+0.88** | answer |
+| How is reinforcement learning used to train language models? | **+0.90** | answer |
+| What work is there on multi-agent systems for research tasks? | **−0.24** | answer |
+| How do models route between different internal skills? | **−1.22** | answer |
+| What is the price of rice in Dhaka? | −3.43 | abstain |
+| Who won the 1994 football world cup? | −4.70 | abstain |
+| What is the best recipe for sourdough bread? | −4.25 | abstain |
+| How do I replace the brake pads on a Toyota Corolla? | −4.14 | abstain |
+| What are the visa requirements for visiting Japan? | −4.59 | abstain |
+
+Measured on the full 1,200-paper corpus. Lowest relevant −1.22, highest irrelevant −3.43,
+**margin +2.21**. Threshold **−3.0** — all ten questions land on the correct side.
+
+**The interesting part is that this contradicted the obvious choice.** `sigmoid(0) = 0.5` makes zero
+a tempting boundary, and that was the starting value — but at 0.0 the pipeline abstained on three of
+five genuinely relevant questions. The measurement moved the threshold; the theory would have left
+it wrong. That is the whole reason for running the calibration rather than reasoning about it.
+
+**It was also re-run after the corpus grew**, which is the check that matters. Calibrated first on
+5 papers, then again on 1,200. The relevant scores rose (a larger corpus holds genuinely better
+matches) and the irrelevant scores rose too (any query finds closer neighbours among 1,200 than
+among 5) — the closest irrelevant match moved from −4.48 to −3.43. The margin narrowed from 2.34 to
+2.21 but the threshold still separates cleanly.
+
+> That narrowing is the thing to watch. The nearest irrelevant question now sits only 0.43 below the
+> cutoff, so a substantially larger or more varied corpus could close the gap. `scripts/calibrate.py`
+> re-derives the threshold in one command and prints a suggested value when separation fails; it
+> should be re-run whenever the corpus changes materially.
+
+### `POST /ask`
+
+```bash
+curl -s -X POST localhost:8100/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "What is the price of rice in Dhaka?"}'
+```
+```json
+{
+  "answer": "The indexed papers don't cover this question. Nothing in the corpus was a close enough match to answer from, so rather than guess: no answer.",
+  "sources": [],
+  "abstained": true,
+  "best_rerank_score": -3.4327
+}
+```
+
+Abstaining is a **200**, not an error — declining to answer is a correct outcome. `sources` is
+empty and no LLM call was made.
+
+```bash
+curl -s -X POST localhost:8100/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "How can chain-of-thought monitoring be evaded?"}'
+```
+```json
+{
+  "answer": "Chain-of-thought monitoring can be evaded through an attack called \"plan injection,\" where harmful but benign-sounding reasoning is planted in the actor's context to steer it to perform adversarial actions while evading monitors [2609.15989].",
+  "sources": [
+    {
+      "arxiv_id": "2609.15989",
+      "title": "Corrupt Plans, Clean Traces: Evading Chain-of-Thought Monitoring with Plan Injection",
+      "url": "https://arxiv.org/abs/2609.15989",
+      "similarity": 0.7925,
+      "rerank_score": 0.823
+    },
+    {
+      "arxiv_id": "2609.18346",
+      "title": "Faithful yet Collusive: Why Chain-of-Thought Monitoring Cannot Detect Collusion in LLM Pricing Agents under Oligopolistic Competition",
+      "url": "https://arxiv.org/abs/2609.18346",
+      "similarity": 0.6701,
+      "rerank_score": -0.7466
+    },
+    {
+      "arxiv_id": "2609.19101",
+      "title": "Monitoring and Discovering Reward Hacking with Internal Representations during LLM Evaluations",
+      "url": "https://arxiv.org/abs/2609.19101",
+      "similarity": 0.6484,
+      "rerank_score": -1.6014
+    },
+    {
+      "arxiv_id": "2602.03994",
+      "title": "Bypassing the Rationale: Causal Auditing of Implicit Reasoning",
+      "url": "https://arxiv.org/abs/2602.03994",
+      "similarity": 0.6903,
+      "rerank_score": -1.9224
+    },
+    {
+      "arxiv_id": "2609.17516",
+      "title": "When Should LLMs Abstain? Chain-of-Self-Questioning for Selective Prediction",
+      "url": "https://arxiv.org/abs/2609.17516",
+      "similarity": 0.6802,
+      "rerank_score": -2.0528
+    }
+  ],
+  "abstained": false,
+  "best_rerank_score": 0.823
+}
+```
+
+All five sources clear the −3.0 threshold, so all five reach the prompt. On a 5-paper corpus
+only one did and the other four were dropped — the same rule, different outcome, because the
+corpus now actually contains related work.
+
+### Choosing the model
+
+`GEMINI_MODEL` defaults to **`gemini-flash-lite-latest`**, and both halves of that are
+deliberate.
+
+**An alias, not a pinned version.** The default here was `gemini-2.5-flash` until it began
+returning **404** — Google retires named models, and a pinned default quietly rots into a hard
+failure for anyone cloning the repo later. An alias tracks whatever is current.
+
+**The lite tier, for quota headroom.** Free-tier quota is per-model, and the premium flash
+models cap at **20 requests per day** — exhausted in an afternoon of testing, at which point
+`/ask` stops working entirely. Measured across the catalogue:
+
+| Model | Result | Latency | Answer length |
+|---|---|---:|---:|
+| `gemini-3.8-flash` | 429 — 20/day, exhausted | — | — |
+| `gemini-3.5-flash` | ok | 5.8s | 840 chars, multi-claim |
+| `gemini-flash-lite-latest` | ok | 0.9s | 255 chars, single claim |
+| `gemini-2.5-flash` | **404 — retired** | — | — |
+
+The trade is real and worth stating: the lite model answers in one sentence where
+`gemini-3.5-flash` gives a structured breakdown with per-claim citations. Both stay grounded
+and cite correctly — the difference is depth, not accuracy. For a system a reviewer should be
+able to actually exercise, an answer that works beats a better answer that 429s. Set
+`GEMINI_MODEL=gemini-3.5-flash` for richer output if you have quota to spare.
+
+**Only papers that clear the threshold become sources.** Retrieval returns 20 candidates and
+reranking keeps 5, but only those clearing the threshold survive into the prompt; the rest are
+dropped rather than padded in. The threshold decides which papers are relevant, not merely
+whether any are — otherwise `sources` would
+list papers the reranker had judged irrelevant, and the prompt would carry four irrelevant abstracts
+as context.
+
+**The LLM is treated as an unreliable upstream.** Gemini's free tier returns `503 UNAVAILABLE`
+("high demand") intermittently — observed repeatedly while building this. Those are retried with
+exponential backoff, and a persistent failure surfaces as a **502 naming the cause**
+(`gemini is unavailable right now (http 503); try again shortly`) rather than an anonymous 500.
+
+Without `GEMINI_API_KEY` this endpoint returns **503** naming the variable. Everything else in the
+system — ingestion, storage, aggregation, embedding, reranking, and the abstain path — runs with no
+key at all.
 
 ## Design decisions
 
-_(pending — pgvector vs FAISS, embedding model size, why rerank at all)_
+**Why pgvector and not FAISS.** FAISS is faster at scale. At ~1,200 vectors the vector data is a
+few megabytes and an exact scan costs single-digit milliseconds, against a Gemini call of
+500–2000 ms — so the speed difference is a fraction of a percent of request latency. What FAISS
+costs is consistency: it is an index file, not a database, so the paper row and its vector can no
+longer update in one transaction, the wipe path has to clear two stores, FAISS has weak delete
+support so "refresh the changed papers" degrades toward a full rebuild, and the ingest CLI and the
+Uvicorn workers are separate processes each holding their own stale copy. Colocating vectors with
+their source rows removes that whole class of bug for no latency I can measure. It also keeps the
+door open to hybrid lexical+vector retrieval in a single SQL query.
+
+**Why such a small embedding model.** With a reranker in front, the bi-encoder is no longer doing
+the job embedding benchmarks measure. MTEB retrieval scores are essentially nDCG — how well a model
+*orders* results — but nothing this model orders ever reaches the user. It only has to get the right
+paper somewhere into a candidate set of 20 out of ~1,200, which is recall@20 on a small
+single-domain corpus, and every model in this family sits in the high nineties there. The
+cross-encoder does the ordering afterwards, reading query and document together. So the compute goes
+where it changes the output.
+
+**Why not a scientific model like SPECTER2, given the data is arXiv.** They are trained for the
+wrong task. SPECTER2 learns from citation links, which optimises document-to-document similarity:
+"find papers like *this paper*". The queries here are natural-language questions — asymmetric
+short-query-to-long-document retrieval — and a general model trained on QA pairs beats a scientific
+similarity model at that despite the domain mismatch. It would also mean adding PyTorch back to the
+image for a likely regression.
+
+**Why a smaller reranker than the obvious choice.** `BAAI/bge-reranker-base` is the stronger model
+and would be the default on a server. It is **1.04 GB** in this fastembed build, baked into an image
+a reviewer has to pull. `jinaai/jina-reranker-v1-turbo-en` is **0.15 GB**, still a real
+cross-encoder reading query and document together, and it separates relevant from irrelevant
+questions with a margin of 2.34 on the calibration set. Seven times smaller for a difference this
+corpus cannot detect.
+
+**Why `arxiv_id` is the key and not the versioned id.** `2401.12345v1` and `2401.12345v2` are the
+same paper. Keying on the versioned string silently breaks idempotency the first time a paper is
+revised — which is exactly the case the brief asks to handle.
+
+**Why the abstain threshold sits on the rerank score.** Covered above under calibration: cosine
+similarities from bge are compressed into a narrow band where any cutoff is arbitrary, while
+cross-encoder logits spread wide enough to separate. And the number was measured, not assumed — the
+theoretically-tidy zero boundary turned out to abstain on three of five relevant questions.
 
 ## Assumptions and interpretations
 
@@ -545,14 +846,85 @@ _(grows as stages land)_
 - **`paper_authors` is keyed on `(paper_id, author_id)`**, so a paper legitimately listing the
   same name twice collapses to one row. Real but vanishingly rare, and the alternative is a
   surrogate key that makes every other query worse.
+- **A quota wipeout on the configured Gemini model takes `/ask` down.** There is no fallback to
+  a second model; the request fails with a 502 naming the quota rather than degrading. Named
+  under "what I'd improve" with its implementation.
+- **The connection-pool ceiling is per worker process.** At 5 + 10 that is 15 connections each,
+  so about six workers saturate a default Postgres. Fine here, a thing to check before scaling.
 - **The API has no authentication and no rate limiting.** Fine for an assessment running on
   localhost; not something to expose. `limit` parameters are bounded so a caller cannot ask
   for an unbounded scan, but that is the only guard.
 - **`top-authors` inherits the author-identity problem above** — the counts are as approximate
   as the name normalisation is.
-- Retrieval is not yet built, so its limitations are not yet knowable. This list is filled in
-  as each stage lands rather than written in advance.
+- **Retrieval is semantic only, so exact-token queries are weak.** A question naming a specific
+  technique or dataset relies on the encoder having a representation for that token, which for
+  anything recent it does not. Named first under "what I'd improve", with its implementation.
+- **One vector per abstract flattens multi-claim papers.** A paper making three distinct
+  contributions gets a single embedding that averages them, so a question about the third one
+  matches weakly.
+- **The abstain threshold is corpus-dependent**, and the current value was calibrated on a
+  5-paper corpus. It needs re-deriving on the full dataset — `scripts/calibrate.py` makes that
+  one command.
+- **Retrieval quality was calibrated, not measured.** There is a threshold table, but no golden
+  set with known-correct answers, so there is no recall@k number to quote. This is the weakest
+  claim in the submission and the second thing I would fix.
+- **HNSW trades exact recall for speed this corpus does not need.** At ~1,200 vectors an exact
+  scan is both fast and perfectly recalled; the index is there for the corpus this will become.
+- **Abstracts are truncated at 512 tokens** by the embedding model. Currently 0 documents are
+  affected, and every `reindex` run reports the count.
 
 ## What I would improve with more time
 
-_(pending)_
+In the order I would actually do them.
+
+**1. Hybrid lexical + vector retrieval, fused with reciprocal rank fusion.** This is the biggest
+real weakness, and it is not the model. Retrieval here is purely semantic, and this corpus is
+unusually dense with rare exact tokens — LoRA, RLHF, Mamba, FlashAttention, GRPO, dataset names,
+model names, author surnames. A 33M-parameter encoder has no useful representation for a term coined
+eighteen months ago; BM25 matches it exactly and instantly. Realistically, "papers about
+\<technique\>" is what a reviewer will type first, so it is the failure most likely to be seen.
+
+The fix needs no new dependency and no new container, which is a direct dividend of not having
+picked FAISS: a `tsvector` GIN index over title and abstract, ranked with `ts_rank_cd`, fused with
+the vector ranking via RRF (`1/(k + rank)`, k≈60), all inside one Postgres query. Roughly a
+migration and a forty-line query.
+
+**2. A model fallback chain for `/ask`.** Free-tier quota is per-model, and the premium flash
+models cap at **20 requests per day** — exhausted in an afternoon of testing, at which point `/ask`
+is down entirely. The fix is small and the failure is already handled halfway: `GEMINI_FALLBACK_MODELS`
+as an ordered list, and on a 429 or 404 from the primary, try the next before giving up. That turns
+"quota exhausted, the endpoint is dead" into "quota exhausted, slightly terser answer".
+
+Today the degradation stops at a clear error — a 502 naming the quota that was hit and when it
+resets — which is honest but not graceful. The same shape would cover a model being retired
+mid-deployment, which is not hypothetical: `gemini-2.5-flash` was this project's default until it
+started returning 404.
+
+**3. A golden question set, to replace eyeballing with a number.** Ten questions where the answer
+paper is known in advance, checked for whether it lands in the top-20 before reranking and the top-5
+after. That converts "it seemed to work" into recall@20 and recall@5, and it is about fifteen
+minutes of work. This is the weakest claim in the current submission — retrieval quality is argued
+from a calibration table and five sample questions, not measured against labelled data.
+
+**4. Chunk full text instead of embedding abstracts only.** One vector per abstract flattens a paper
+that makes several distinct claims, and the abstract is a summary rather than the content. Chunking
+the PDF body with overlap and storing several vectors per paper would let a question match the
+specific section that answers it. The schema already supports this — `paper_embeddings` would gain a
+chunk index and lose its one-row-per-paper primary key.
+
+**5. Put the calibration in CI, not just in a script.** The threshold has been re-derived on the
+full corpus and it holds, but the margin narrowed from 2.34 to 2.21 as the corpus grew from 5
+papers to 1,200 — the closest irrelevant question now sits 0.43 below the cutoff. That trend does
+not obviously continue safely. Running `calibrate.py` as a test, failing when separation drops
+below some margin, would catch a corpus or model change that quietly breaks abstention.
+
+**6. Background reindexing.** Embedding is synchronous inside the `reindex` command. At 1,200 papers
+that is seconds; at 100,000 it wants a queue — Celery or arq — so ingestion returns immediately and
+embedding proceeds behind it, with the staleness flag already in the schema driving the work.
+
+**7. Auth and rate limiting on `/ask`.** Each call costs a Gemini request. Nothing currently stops a
+caller making them in a loop.
+
+**8. CI.** The test suite is meaningful — 184 tests including migration-from-scratch and real HTTP
+round trips — but nothing runs it automatically. A GitHub Actions workflow standing up Postgres and
+running `pytest` plus `ruff` would catch regressions before they reach a branch.

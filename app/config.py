@@ -23,6 +23,20 @@ class Settings(BaseSettings):
 
     # --- Database ---
     database_url: str = "postgresql+psycopg://arxiv:change-me@db:5432/arxiv"
+    # Pool sizing. Postgres here allows 100 connections with 3 reserved, and each
+    # worker process holds its own pool of up to (size + overflow). At 5 + 10 that
+    # is 15 per process, so six workers would saturate the server - worth raising
+    # POSTGRES max_connections before scaling workers past that.
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    # Fail a checkout rather than hang forever when the pool is drained: a request
+    # queued behind an exhausted pool is a request the client has already given up on.
+    db_pool_timeout: float = 30.0
+    # Recycle connections older than this. The default is -1, meaning never, which
+    # leaves connections to be killed silently by proxies, NAT tables or a server
+    # idle timeout and rediscovered as errors. 30 minutes sits comfortably under
+    # the usual infrastructure timeouts.
+    db_pool_recycle: int = 1800
 
     # --- arXiv ingestion ---
     arxiv_api_url: str = "https://export.arxiv.org/api/query"
@@ -53,16 +67,34 @@ class Settings(BaseSettings):
     # --- Embeddings ---
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     embedding_dim: int = 384
-    rerank_model: str = "BAAI/bge-reranker-base"
+    # bge-reranker-base is 1.04 GB in this fastembed build; the jina turbo model
+    # is 0.15 GB and still a real cross-encoder. Image size a reviewer has to
+    # pull matters more here than the last few points of ranking quality.
+    rerank_model: str = "jinaai/jina-reranker-v1-turbo-en"
 
     # --- LLM ---
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-2.5-flash"
+    # An alias rather than a pinned version, deliberately. `gemini-2.5-flash` was
+    # this default until it started returning 404 - Google retires named models,
+    # and a pinned default rots into a hard failure for anyone cloning the repo.
+    # The lite tier also carries a far larger free-tier daily allowance than the
+    # premium flash models, which cap at 20 requests/day and are trivial to
+    # exhaust while testing.
+    gemini_model: str = "gemini-flash-lite-latest"
+    # The free tier returns 503 "high demand" under load. Transient, so worth
+    # retrying rather than failing the request outright.
+    gemini_max_retries: int = 3
+    gemini_backoff_seconds: float = 2.0
 
     # --- RAG ---
     rag_candidate_k: int = 20
     rag_top_k: int = 5
-    rag_min_rerank_score: float = 0.0
+    # Measured, not assumed. sigmoid(0)=0.5 makes zero a tempting boundary, but
+    # calibration against real questions put the separation near -3: jina-turbo
+    # scores relevant matches in [-2.1, +0.8] and irrelevant ones in [-4.8, -4.5]
+    # on this corpus. Re-run scripts/calibrate.py whenever the corpus changes
+    # materially - this value is corpus-dependent and the README says so.
+    rag_min_rerank_score: float = -3.0
 
     # --- App ---
     log_level: str = "INFO"

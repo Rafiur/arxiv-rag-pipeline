@@ -42,13 +42,19 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    # Our own middleware logs each request as JSON with a request id;
+    # uvicorn's access log would duplicate it in a different format.
+    command:
+      ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8100",
+       "--no-access-log"]
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "${API_PORT:-8100}:8100"
     volumes:
       # Source is mounted so the CLI and tests run against the working tree
       # without a rebuild. The image still contains a full copy for deployment.
       - ./app:/srv/app:ro
       - ./tests:/srv/tests:ro
+      - ./scripts:/srv/scripts:ro
       # Raw feed pages live on the host, so the cache survives `--rm` runs and
       # a rebuilt image. This is what makes re-ingesting cost zero requests.
       - ./data:/srv/data
