@@ -40,6 +40,7 @@ map of what the repository contains.
 | Idempotent ingestion CLI | done |
 | Aggregation API | done |
 | RAG: embed, retrieve, rerank, answer | done |
+| Retrieval measurement: threshold calibration and golden set | done |
 
 ## Architecture
 
@@ -666,6 +667,57 @@ among 5) — the closest irrelevant match moved from −4.48 to −3.43. The mar
 > re-derives the threshold in one command and prints a suggested value when separation fails; it
 > should be re-run whenever the corpus changes materially.
 
+### Does retrieval actually find the right paper?
+
+Calibration answers "does the threshold separate relevant from irrelevant". It does not answer
+"when the corpus *does* contain the answer, does retrieval find it" — so that part was measured
+separately.
+
+`scripts/golden.py` holds ten questions, each written against one paper known to be the right
+answer. The questions deliberately avoid the paper's title words, because a question assembled out
+of the title tests string overlap rather than retrieval — CVSS-X is probed with "is there a dataset
+for translating spoken English into many other languages?", not "multilingual speech-to-speech
+translation corpus". The ten targets span wildlife trajectory forecasting, photonic chip
+calibration, Taiwanese Hokkien ASR, satellite CO₂ retrieval and reward hacking, so no two could
+plausibly answer each other's question.
+
+```bash
+docker compose run --rm app python scripts/golden.py
+```
+
+| Metric | Result |
+|---|---|
+| recall@20 (vector stage) | **1.00** — 10/10 |
+| recall@5 (after reranking) | **1.00** — 10/10 |
+| MRR before reranking | 0.933 |
+| MRR after reranking | 0.850 |
+
+Every known answer survives both stages. The vector recall number is the one that matters most: a
+paper the bi-encoder misses is one the cross-encoder never gets to score, so a miss there is
+unrecoverable. At 1.00 on this set, the 33M-parameter encoder is doing the job it was chosen for.
+
+**The interesting result is the one that went the wrong way.** MRR *fell* after reranking, 0.933 to
+0.850. The vector stage put 9 of 10 targets at rank 1; the cross-encoder demoted three of them to
+rank 2, promoting a topically adjacent but wrong paper above each:
+
+| Question | Promoted above the known answer | Margin |
+|---|---|---:|
+| Speaker-conditioned speech search | *HearInContext* — implicit context in ASR | 0.067 |
+| Activations revealing reward gaming | *The Internal Anatomy of Strategic Choice in LLMs* | 1.073 |
+| Dataset for English speech → many languages | *Machine Translation between English and Syriac* | 0.028 |
+
+Two of those flips sit inside 0.07 logits, which is noise. But the honest reading is that **this set
+does not demonstrate the reranker's value, and slightly argues against it.**
+
+That is a limitation of the measurement rather than a verdict on the design. When the bi-encoder
+already ranks the answer first, reranking can only hold or hurt — the set is too easy to separate
+the two stages, and a golden set that could would need hard negatives chosen to defeat semantic
+similarity specifically. What the reranker is actually in the pipeline for is the abstain decision:
+it emits a logit that separates relevant from irrelevant with a 2.21 margin, which cosine
+similarity's compressed 0.6–0.7 band cannot. That is a different job from ordering, and the
+calibration table above is the evidence for it. This table is the evidence that retrieval finds the
+paper at all.
+
 ### `POST /ask`
 
 ```bash
@@ -883,9 +935,13 @@ Where the brief left room, the interpretation is recorded here rather than chose
   1,200-paper corpus, but the margin narrowed from 2.34 to 2.21 as the corpus grew, so it is
   not a constant of nature — `scripts/calibrate.py` re-derives it in one command and should be
   re-run whenever what is indexed changes materially.
-- **Retrieval quality was calibrated, not measured.** There is a threshold table, but no golden
-  set with known-correct answers, so there is no recall@k number to quote. This is the weakest
-  claim in the submission and the second thing I would fix.
+- **The golden set is ten questions, and I wrote both the questions and the labels.** recall@20
+  and recall@5 are both 1.00, but that is a sanity floor, not an evaluation suite: ten questions
+  is far too few for the third decimal to mean anything, and self-authored labels are not an
+  independent relevance judgement. The set is also too easy to say anything about reranking —
+  the bi-encoder already ranks 9 of 10 answers first, so the cross-encoder can only hold or hurt,
+  and on this set it slightly hurt. Discriminating the two stages needs hard negatives chosen to
+  defeat semantic similarity, which these are not.
 - **HNSW trades exact recall for speed this corpus does not need.** At ~1,200 vectors an exact
   scan is both fast and perfectly recalled; the index is there for the corpus this will become.
 - **Abstracts are truncated at 512 tokens** by the embedding model. On the current corpus 7
@@ -918,11 +974,15 @@ resets — which is honest but not graceful. The same shape would cover a model 
 mid-deployment, which is not hypothetical: `gemini-2.5-flash` was this project's default until it
 started returning 404.
 
-**3. A golden question set, to replace eyeballing with a number.** Ten questions where the answer
-paper is known in advance, checked for whether it lands in the top-20 before reranking and the top-5
-after. That converts "it seemed to work" into recall@20 and recall@5, and it is about fifteen
-minutes of work. This is the weakest claim in the current submission — retrieval quality is argued
-from a calibration table and five sample questions, not measured against labelled data.
+**3. Scale the golden set up, and give it hard negatives.** `scripts/golden.py` exists and reports
+recall@20 and recall@5 of 1.00, but ten self-authored questions is a regression check, not an
+evaluation. Three things would make it real: a few hundred questions rather than ten, so the
+numbers have resolution; labels from someone other than the person who tuned the retriever, since
+mine are not an independent judgement; and negatives chosen to be semantically close but factually
+wrong, which is the only way the set could say whether the cross-encoder earns its place. Right now
+it cannot — the bi-encoder ranks 9 of 10 answers first unaided, and reranking moved MRR down rather
+than up. That result should be either reproduced on a harder set or acted on by dropping the
+rerank stage for ordering and keeping it solely for the abstain decision.
 
 **4. Chunk full text instead of embedding abstracts only.** One vector per abstract flattens a paper
 that makes several distinct claims, and the abstract is a summary rather than the content. Chunking
