@@ -50,6 +50,10 @@ _ABSENT_SERVER_SIGNS = (
     "could not connect",
     "connection refused",
     "could not translate host name",
+    # psycopg 3 phrases a DNS failure its own way; without these two the
+    # fixture raises instead of skipping when `pytest` runs outside Docker.
+    "failed to resolve host",
+    "getaddrinfo failed",
     "no such host",
     "timeout expired",
     "connection timed out",

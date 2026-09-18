@@ -7,10 +7,28 @@ questions about the corpus with retrieval-augmented generation.
 **The only credential the system needs is `GEMINI_API_KEY`, and only for `POST /ask`.** Ingestion,
 storage, aggregation, embedding and reranking all run with no key at all.
 
+## Contents
+
+[Architecture](#architecture) · [Prerequisites](#prerequisites) · [Quickstart](#quickstart) ·
+[Environment variables](#environment-variables) · [Ingesting from arXiv](#ingesting-from-arxiv) ·
+[Operating against an unreliable upstream](#operating-against-an-unreliable-upstream) ·
+[Preprocessing: Atom to records](#preprocessing-atom-to-records) ·
+[Running ingestion](#running-ingestion) · [Database schema](#database-schema) ·
+[Aggregation API](#aggregation-api) ·
+[RAG: retrieval design and threshold calibration](#rag-retrieval-design-and-threshold-calibration) ·
+[Design decisions](#design-decisions) ·
+[Assumptions and interpretations](#assumptions-and-interpretations) ·
+[Known limitations](#known-limitations) ·
+[What I would improve with more time](#what-i-would-improve-with-more-time)
+
+If you are reviewing this and want the short path: [Quickstart](#quickstart) to run it,
+[Design decisions](#design-decisions) for the reasoning,
+[Known limitations](#known-limitations) for what it does not do.
+
 ## Status
 
-Built incrementally, one stage per commit. Sections below marked _(pending)_ land with the stage
-that makes them true rather than being written ahead of the code.
+Built incrementally, stage by stage. Every stage below is complete; the table is kept as a
+map of what the repository contains.
 
 | Stage | Status |
 |---|---|
@@ -90,7 +108,8 @@ docker compose run --rm app python -m app.ingest.cli reindex   # embed the corpu
 docker compose run --rm app python -m app.ingest.cli status
 
 curl -s localhost:8100/stats/top-categories
-curl -s -X POST localhost:8100/ask -H 'Content-Type: application/json' \n  -d '{"question": "What work is there on chain-of-thought monitoring?"}'
+curl -s -X POST localhost:8100/ask -H 'Content-Type: application/json' \
+  -d '{"question": "What work is there on chain-of-thought monitoring?"}'
 ```
 
 `/ask` needs `GEMINI_API_KEY`; everything else runs without one.
@@ -793,7 +812,7 @@ image for a likely regression.
 and would be the default on a server. It is **1.04 GB** in this fastembed build, baked into an image
 a reviewer has to pull. `jinaai/jina-reranker-v1-turbo-en` is **0.15 GB**, still a real
 cross-encoder reading query and document together, and it separates relevant from irrelevant
-questions with a margin of 2.34 on the calibration set. Seven times smaller for a difference this
+questions with a margin of 2.21 on the calibration set. Seven times smaller for a difference this
 corpus cannot detect.
 
 **Why `arxiv_id` is the key and not the versioned id.** `2401.12345v1` and `2401.12345v2` are the
@@ -824,8 +843,6 @@ Where the brief left room, the interpretation is recorded here rather than chose
   `env_file` and by python-dotenv, and trailing `# …` on a value line is not portable between them.
 
 ## Known limitations
-
-_(grows as stages land)_
 
 - **Author identity is name-based and therefore approximate.** arXiv gives no author
   identifiers, only display names, so `authors.name_key` is a normalised string. Two different
@@ -862,16 +879,17 @@ _(grows as stages land)_
 - **One vector per abstract flattens multi-claim papers.** A paper making three distinct
   contributions gets a single embedding that averages them, so a question about the third one
   matches weakly.
-- **The abstain threshold is corpus-dependent**, and the current value was calibrated on a
-  5-paper corpus. It needs re-deriving on the full dataset — `scripts/calibrate.py` makes that
-  one command.
+- **The abstain threshold is corpus-dependent.** The current −3.0 was re-derived on the full
+  1,200-paper corpus, but the margin narrowed from 2.34 to 2.21 as the corpus grew, so it is
+  not a constant of nature — `scripts/calibrate.py` re-derives it in one command and should be
+  re-run whenever what is indexed changes materially.
 - **Retrieval quality was calibrated, not measured.** There is a threshold table, but no golden
   set with known-correct answers, so there is no recall@k number to quote. This is the weakest
   claim in the submission and the second thing I would fix.
 - **HNSW trades exact recall for speed this corpus does not need.** At ~1,200 vectors an exact
   scan is both fast and perfectly recalled; the index is there for the corpus this will become.
-- **Abstracts are truncated at 512 tokens** by the embedding model. Currently 0 documents are
-  affected, and every `reindex` run reports the count.
+- **Abstracts are truncated at 512 tokens** by the embedding model. On the current corpus 7
+  documents (0.6%) lose their tail, and every `reindex` run reports the count.
 
 ## What I would improve with more time
 
