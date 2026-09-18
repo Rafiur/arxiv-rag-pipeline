@@ -19,3 +19,8 @@ venv/
 # editors
 .idea/
 .vscode/
+
+# working notes and scratch files, not part of the deliverable
+CLAUDE.md
+CLAUDE_1.md
+img.png

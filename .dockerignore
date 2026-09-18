@@ -12,4 +12,6 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 CLAUDE.md
+CLAUDE_1.md
+img.png
 data/
