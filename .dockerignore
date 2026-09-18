@@ -14,4 +14,5 @@ __pycache__/
 CLAUDE.md
 CLAUDE_1.md
 img.png
+.claude/
 data/

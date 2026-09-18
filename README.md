@@ -711,7 +711,7 @@ does not demonstrate the reranker's value, and slightly argues against it.**
 
 That is a limitation of the measurement rather than a verdict on the design. When the bi-encoder
 already ranks the answer first, reranking can only hold or hurt — the set is too easy to separate
-the two stages, and a golden set that could would need hard negatives chosen to defeat semantic
+the two stages, and a set that could would need hard negatives chosen to defeat semantic
 similarity specifically. What the reranker is actually in the pipeline for is the abstain decision:
 it emits a logit that separates relevant from irrelevant with a 2.21 margin, which cosine
 similarity's compressed 0.6–0.7 band cannot. That is a different job from ordering, and the
