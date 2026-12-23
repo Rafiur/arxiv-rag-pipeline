@@ -63,9 +63,7 @@ ENTRY = """
 """
 
 
-def entry(
-    *, id="2401.12345v1", title="A Title", summary="An abstract.", extra=""
-) -> str:
+def entry(*, id="2401.12345v1", title="A Title", summary="An abstract.", extra="") -> str:
     return ENTRY.format(id=id, title=title, summary=summary, extra=extra)
 
 
@@ -193,7 +191,9 @@ def test_real_pre_2007_identifiers_parse(legacy_records):
 
     for record in old_style:
         prefix, _, number = record.arxiv_id.partition("/")
-        assert prefix and number.isdigit() and len(number) == 7
+        assert prefix
+        assert number.isdigit()
+        assert len(number) == 7
         assert "v" not in number
 
 
@@ -307,9 +307,7 @@ def test_present_optional_fields_are_read():
 
 def test_blank_optional_elements_become_none_not_empty_string():
     records = parse_feed(
-        build_feed(
-            entry(extra="<arxiv:doi></arxiv:doi><arxiv:journal_ref>   </arxiv:journal_ref>")
-        )
+        build_feed(entry(extra="<arxiv:doi></arxiv:doi><arxiv:journal_ref>   </arxiv:journal_ref>"))
     )
     record = records[0]
 
@@ -462,7 +460,7 @@ def test_author_order_is_preserved():
     assert records[0].authors == ["Ada Lovelace", "Second Author", "Third Author"]
 
 
-# --- the seam with session 1 ------------------------------------------------
+# --- the seam with the client -----------------------------------------------
 
 
 def test_client_feed_page_output_feeds_straight_into_the_parser(sample_feed):

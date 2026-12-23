@@ -1,4 +1,4 @@
-"""Pydantic response models.
+"""Pydantic request and response models.
 
 Typed responses rather than bare dicts, so `/docs` documents actual shapes and a
 field that silently changes name breaks a test instead of a caller's chart.
@@ -6,23 +6,39 @@ field that silently changes name breaks a test instead of a caller's chart.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
+
+
+class ErrorResponse(BaseModel):
+    """The body of every non-2xx response this API produces itself."""
+
+    detail: str
 
 
 class HealthResponse(BaseModel):
-    status: str = Field(description="`ok` when the database is reachable, `degraded` otherwise.")
-    database: str = Field(description="`up` or `down`.")
+    status: Literal["ok", "degraded"] = Field(
+        description="`ok` when the database is reachable, `degraded` otherwise."
+    )
+    database: Literal["up", "down"]
     papers: int
-    embedded: int = Field(description="Papers with a current embedding.")
+    embedded: int = Field(
+        description=(
+            "Papers whose embedding matches their current text and the configured "
+            "model — the ones retrieval can actually use."
+        )
+    )
     awaiting_embedding: int
     embedding_model: str
     version: str
 
 
 class PapersOverTimePoint(BaseModel):
-    period: date = Field(description="Start of the bucket: the 1st for months, Jan 1st for years.")
+    period: date = Field(
+        description="Start of the bucket in UTC: the 1st for months, Jan 1st for years."
+    )
     category: str
     count: int
 
@@ -48,18 +64,12 @@ class AuthorsPerPaperResponse(BaseModel):
     histogram: list[AuthorsPerPaperBucket]
 
 
-class IngestedSummary(BaseModel):
-    """Corpus freshness, reported by `/health` callers that want more than a ping."""
-
-    earliest_published: datetime | None
-    latest_published: datetime | None
-    last_ingested_at: datetime | None
-
-
 class AskRequest(BaseModel):
-    question: str = Field(
-        min_length=3,
-        max_length=2000,
+    # Stripped before the length check, so a question of three spaces is
+    # rejected rather than embedded.
+    question: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=3, max_length=2000)
+    ] = Field(
         description="A free-text question about the indexed papers.",
         examples=["What approaches are used for chain-of-thought monitoring?"],
     )
@@ -74,7 +84,11 @@ class Source(BaseModel):
     similarity: float = Field(description="Cosine similarity from the vector search stage.")
     rerank_score: float | None = Field(
         default=None,
-        description="Cross-encoder relevance logit. Zero is the decision boundary.",
+        description=(
+            "Cross-encoder relevance logit; higher is more relevant. Only comparable "
+            "within one rerank model. Sources are the papers at or above the "
+            "configured abstain threshold."
+        ),
     )
 
 

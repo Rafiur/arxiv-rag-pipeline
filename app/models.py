@@ -3,8 +3,8 @@
 The join tables are the point of this schema. A paper has many authors in a
 meaningful order, and many categories one of which is primary, so `paper_authors`
 carries `position` and `paper_categories` carries `is_primary`. Storing either as
-an array column would make "top authors by paper count" — an endpoint the brief
-asks for — a string-splitting exercise instead of a `GROUP BY`.
+an array column would make "top authors by paper count" a string-splitting
+exercise instead of a `GROUP BY`.
 
 Two denormalisations are deliberate:
 
@@ -16,6 +16,10 @@ Two denormalisations are deliberate:
 
 `paper_embeddings` is a separate table rather than a column on `papers` so that
 re-embedding, or moving to a different model, never rewrites the paper rows.
+
+Every index the migrations create is declared here too, including the ones
+autogenerate cannot write for itself. `tests/test_migrations.py` fails if the two
+ever disagree, so the models stay a truthful description of the database.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -125,6 +130,10 @@ class PaperAuthor(Base):
     paper: Mapped[Paper] = relationship(back_populates="authors")
     author: Mapped[Author] = relationship(back_populates="papers")
 
+    # "Top authors by paper count" groups on author_id; the composite primary key
+    # only helps lookups that lead with paper_id.
+    __table_args__ = (Index("ix_paper_authors_author_id", "author_id"),)
+
 
 class PaperCategory(Base):
     __tablename__ = "paper_categories"
@@ -139,6 +148,18 @@ class PaperCategory(Base):
 
     paper: Mapped[Paper] = relationship(back_populates="categories")
     category: Mapped[Category] = relationship(back_populates="papers")
+
+    __table_args__ = (
+        Index("ix_paper_categories_category_id", "category_id"),
+        # At most one primary category per paper, enforced by the database
+        # rather than left as a convention the ingest code happens to follow.
+        Index(
+            "uq_paper_categories_one_primary",
+            "paper_id",
+            unique=True,
+            postgresql_where=text("is_primary"),
+        ),
+    )
 
 
 class PaperEmbedding(Base):
@@ -158,3 +179,14 @@ class PaperEmbedding(Base):
     )
 
     paper: Mapped[Paper] = relationship(back_populates="embedding")
+
+    __table_args__ = (
+        # Cosine ops, because retrieval orders by `<=>`. An index built for a
+        # different operator class would simply never be used.
+        Index(
+            "ix_paper_embeddings_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )

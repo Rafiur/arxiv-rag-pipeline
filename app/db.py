@@ -1,7 +1,7 @@
 """Engine and session plumbing.
 
-Deliberately small. The CLI uses `session_scope()`; session 4's API adds a FastAPI
-dependency alongside it when there is something to depend on it.
+Deliberately small: one cached engine, a transactional scope for the CLI and
+batch work, and a per-request session for the API.
 """
 
 from __future__ import annotations
@@ -44,22 +44,21 @@ def get_engine(database_url: str | None = None) -> Engine:
         pool_timeout=settings.db_pool_timeout,
         pool_recycle=settings.db_pool_recycle,
         pool_pre_ping=True,
-        future=True,
     )
 
 
 @lru_cache
 def get_session_factory(database_url: str | None = None) -> sessionmaker[Session]:
-    return sessionmaker(
-        bind=get_engine(database_url),
-        expire_on_commit=False,
-        future=True,
-    )
+    return sessionmaker(bind=get_engine(database_url), expire_on_commit=False)
 
 
 @contextmanager
 def session_scope(database_url: str | None = None) -> Iterator[Session]:
-    """A transactional scope: commit on success, roll back on any exception."""
+    """A transactional scope: commit on success, roll back on any exception.
+
+    The connection goes back to the pool when the scope exits, so a caller that
+    has slow non-database work to do afterwards should leave the scope first.
+    """
     session = get_session_factory(database_url)()
     try:
         yield session
@@ -74,9 +73,9 @@ def session_scope(database_url: str | None = None) -> Iterator[Session]:
 def get_session(database_url: str | None = None) -> Iterator[Session]:
     """FastAPI dependency: one session per request.
 
-    Deliberately not `session_scope`. Read endpoints have nothing to commit, and a
-    request that raises should surface the error rather than have a context manager
-    swallow it into a rollback — FastAPI's exception handlers deal with that.
+    Deliberately not `session_scope`. The endpoints that use it only read, so
+    there is nothing to commit, and closing the session rolls back whatever
+    transaction a failed request left open.
     """
     session = get_session_factory(database_url)()
     try:

@@ -4,9 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arxiv-rag-pipeline"
-version = "0.1.0"
+# Single-sourced from app/__init__.py, which is also what the API reports.
+dynamic = ["version"]
 description = "Ingest arXiv papers into Postgres, serve aggregations, and answer questions over them with RAG."
+readme = "README.md"
 requires-python = ">=3.12"
+# Ranges state what the code needs; uv.lock pins what is actually installed.
 dependencies = [
     # ingestion
     "httpx>=0.27",
@@ -24,19 +27,26 @@ dependencies = [
     "fastapi>=0.111",
     "uvicorn[standard]>=0.30",
     # rag
-    "fastembed>=0.3",
-    "google-genai>=0.3",
-]
-
-[project.optional-dependencies]
-dev = [
-    "pytest>=8.2",
-    "pytest-asyncio>=0.23",
-    "ruff>=0.5",
+    "fastembed>=0.8",
+    # >=1.0 for HttpOptions(timeout=...) and GenerateContentConfig(system_instruction=...).
+    "google-genai>=1.0",
 ]
 
 [project.scripts]
 arxiv-pipeline = "app.ingest.cli:app"
+
+# PEP 735. `uv sync` installs this group by default; `uv sync --no-dev` (which
+# is what the runtime image uses) leaves it out.
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "pytest-cov>=5.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+]
+
+[tool.setuptools.dynamic]
+version = { attr = "app.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["app*"]
@@ -46,23 +56,52 @@ line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = [
+    "E",   # pycodestyle
+    "F",   # pyflakes
+    "I",   # import order
+    "UP",  # modern syntax for the target version
+    "B",   # likely bugs
+    "SIM", # needless complexity
+    "C4",  # comprehension misuse
+    "PT",  # pytest idioms
+    "RUF", # ruff's own checks
+]
+ignore = [
+    # The prose in this codebase uses en dashes and typographic quotes on purpose.
+    "RUF001",
+    "RUF002",
+    "RUF003",
+]
 
 [tool.ruff.lint.flake8-bugbear]
-# Typer and FastAPI both express their APIs as calls in argument defaults;
-# B008 is a false positive for both.
-extend-immutable-calls = [
-    "typer.Option",
-    "typer.Argument",
-    "fastapi.Query",
-    "fastapi.Path",
-    "fastapi.Body",
-    "fastapi.Header",
-    "fastapi.Depends",
-]
+# Typer expresses its API as calls in argument defaults; B008 is a false positive.
+extend-immutable-calls = ["typer.Option", "typer.Argument"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["app", "scripts", "migrations"]
+strict = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# Neither ships type information.
+module = ["fastembed.*", "pgvector.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
 markers = [
-    "integration: requires a live Postgres (run inside docker compose)",
+    "integration: needs a live Postgres with pgvector; skipped when none is reachable",
+    "slow: loads the real embedding model (downloads it on first use)",
 ]
+
+[tool.coverage.run]
+source = ["app"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "if __name__ == .__main__.:"]

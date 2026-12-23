@@ -10,7 +10,7 @@ version is wrong:
 
 * **Version stripping.** `2401.12345v1` and `2401.12345v2` are the same paper.
   Keying on the versioned string breaks idempotency the first time a paper is
-  revised, which is precisely the case the brief asks us to handle.
+  revised, which is precisely the case re-ingestion exists to handle.
 * **Whitespace collapsing.** Abstracts arrive hard-wrapped with leading indentation.
 * **Absent is `None`, not `""`.** Most papers have no DOI or journal reference.
 * **`content_hash` is computed after normalisation**, so a paper whose only change
@@ -213,17 +213,17 @@ def _parse_entry(entry: ET.Element) -> PaperRecord | None:
     published = _text(entry.find(_PUBLISHED))
     updated = _text(entry.find(_UPDATED))
 
-    missing = [
-        name
-        for name, value in (
-            ("title", title),
-            ("summary", abstract),
-            ("published", published),
-            ("updated", updated),
-        )
-        if value is None
-    ]
-    if missing:
+    if title is None or abstract is None or published is None or updated is None:
+        missing = [
+            name
+            for name, value in (
+                ("title", title),
+                ("summary", abstract),
+                ("published", published),
+                ("updated", updated),
+            )
+            if value is None
+        ]
         logger.warning("entry %s is missing %s; skipping", arxiv_id, ", ".join(missing))
         return None
 

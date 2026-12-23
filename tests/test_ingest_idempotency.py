@@ -1,6 +1,6 @@
 """Integration tests for the upsert.
 
-The headline graded behaviour: re-running ingestion must not duplicate rows, must
+The headline behaviour: re-running ingestion must not duplicate rows, must
 pick up changed papers, and must not crash on partial data.
 
 These need a live Postgres. They skip when none is reachable — see
@@ -13,9 +13,11 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.exc import IntegrityError
 
 from app.arxiv.parser import PaperRecord, content_hash
+from app.ingest import pipeline
 from app.ingest.pipeline import upsert_records
 from app.models import (
     Author,
@@ -95,7 +97,7 @@ def test_first_ingest_stores_everything(db_session):
 
 
 def test_reingesting_identical_records_changes_nothing(db_session):
-    """The graded requirement: re-fetching must not duplicate rows."""
+    """The core requirement: re-fetching must not duplicate rows."""
     records = [record(), record("2401.00002"), record("2401.00003")]
     upsert_records(db_session, records)
     db_session.commit()
@@ -235,16 +237,18 @@ def test_author_spelling_variants_collapse_to_one_row(db_session):
 
 
 def test_author_order_is_preserved(db_session):
-    upsert_records(
-        db_session, [record(authors=["First Author", "Second Author", "Third Author"])]
-    )
+    upsert_records(db_session, [record(authors=["First Author", "Second Author", "Third Author"])])
     db_session.commit()
 
-    rows = db_session.execute(
-        select(Author.full_name)
-        .join(PaperAuthor, PaperAuthor.author_id == Author.id)
-        .order_by(PaperAuthor.position)
-    ).scalars().all()
+    rows = (
+        db_session.execute(
+            select(Author.full_name)
+            .join(PaperAuthor, PaperAuthor.author_id == Author.id)
+            .order_by(PaperAuthor.position)
+        )
+        .scalars()
+        .all()
+    )
 
     assert rows == ["First Author", "Second Author", "Third Author"]
 
@@ -290,9 +294,7 @@ def test_categories_are_shared_across_papers(db_session):
 
 
 def test_the_primary_category_is_flagged_exactly_once(db_session):
-    upsert_records(
-        db_session, [record(categories=["cs.LG", "cs.AI", "stat.ML"], primary="cs.AI")]
-    )
+    upsert_records(db_session, [record(categories=["cs.LG", "cs.AI", "stat.ML"], primary="cs.AI")])
     db_session.commit()
 
     primaries = db_session.scalars(
@@ -365,3 +367,88 @@ def test_old_style_arxiv_ids_round_trip(db_session):
     db_session.commit()
 
     assert db_session.scalar(select(Paper.arxiv_id)) == "cs.LG/0001001"
+
+
+# --- scale and concurrency --------------------------------------------------
+
+
+def test_a_run_larger_than_one_batch_is_written_completely(db_session, monkeypatch):
+    """Statement size must not grow with the run.
+
+    Postgres caps a statement at 65,535 bind parameters, so one INSERT for the
+    whole run works at 1,200 papers and fails outright near 5,000. The limits are
+    shrunk here so the batching is exercised without inserting thousands of rows.
+    """
+    monkeypatch.setattr(pipeline, "PAPERS_PER_BATCH", 3)
+    monkeypatch.setattr(pipeline, "ROWS_PER_STATEMENT", 2)
+    records = [
+        record(f"2401.{n:05d}", authors=[f"Author {n}", "Shared Author"], categories=["cs.LG"])
+        for n in range(10)
+    ]
+
+    stats = upsert_records(db_session, records)
+    db_session.commit()
+
+    assert stats.inserted == 10
+    assert stats.authors_created == 11  # ten distinct, plus the shared one counted once
+    assert stats.categories_created == 1
+    assert count(db_session, Paper) == 10
+    assert count(db_session, PaperAuthor) == 20
+    assert count(db_session, PaperCategory) == 10
+
+
+def test_batching_does_not_change_what_a_rerun_reports(db_session, monkeypatch):
+    monkeypatch.setattr(pipeline, "PAPERS_PER_BATCH", 3)
+    records = [record(f"2401.{n:05d}") for n in range(10)]
+    upsert_records(db_session, records)
+    db_session.commit()
+
+    revised = replace(records[7], title="Revised", content_hash=content_hash("Revised", "x"))
+    revised = replace(revised, updated_at=UPDATED + timedelta(days=1))
+    stats = upsert_records(db_session, [*records[:7], revised, *records[8:]])
+
+    assert (stats.inserted, stats.updated, stats.unchanged) == (0, 1, 9)
+    assert stats.authors_created == 0
+
+
+def test_a_second_ingest_waits_for_the_first_rather_than_colliding(db_session, database_url):
+    """Overlapping runs would each rewrite the same link rows and collide on the
+    join tables' primary keys. The advisory lock makes the second one queue."""
+    upsert_records(db_session, [record()])  # holds the lock until this transaction ends
+
+    other = create_engine(database_url)
+    try:
+        with other.connect() as connection:
+            contended = connection.scalar(
+                text("SELECT NOT pg_try_advisory_xact_lock(:key)"),
+                {"key": pipeline._INGEST_LOCK_KEY},
+            )
+            connection.rollback()
+            db_session.commit()
+            released = connection.scalar(
+                text("SELECT pg_try_advisory_xact_lock(:key)"),
+                {"key": pipeline._INGEST_LOCK_KEY},
+            )
+    finally:
+        other.dispose()
+
+    assert contended is True
+    assert released is True
+
+
+def test_the_database_refuses_a_second_primary_category(db_session):
+    """The invariant is the schema's, not just the ingest code's."""
+    upsert_records(db_session, [record(categories=["cs.LG", "cs.AI"], primary="cs.LG")])
+    db_session.flush()
+    paper_id = db_session.scalar(select(Paper.id))
+    other_category = db_session.scalar(select(Category.id).where(Category.code == "cs.AI"))
+
+    with pytest.raises(IntegrityError, match="uq_paper_categories_one_primary"):
+        db_session.execute(
+            text(
+                "UPDATE paper_categories SET is_primary = true "
+                "WHERE paper_id = :paper AND category_id = :category"
+            ),
+            {"paper": paper_id, "category": other_category},
+        )
+    db_session.rollback()

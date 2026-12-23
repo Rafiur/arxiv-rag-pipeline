@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.api.deps import session_dependency
 from app.api.main import create_app
@@ -230,6 +231,42 @@ def test_date_bounds_are_inclusive(client, db_session):
     body = client.get("/stats/papers-over-time?from=2024-01-10&to=2024-01-10").json()
 
     assert body == [{"period": "2024-01-01", "category": "cs.LG", "count": 1}]
+
+
+def test_a_reversed_date_range_is_rejected(client):
+    """An empty result would read as "no papers"; the request is simply wrong."""
+    response = client.get("/stats/papers-over-time?from=2024-02-01&to=2024-01-01")
+
+    assert response.status_code == 422
+    assert "from" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("zone", ["UTC", "Asia/Dhaka", "America/Los_Angeles"])
+def test_buckets_and_bounds_are_utc_whatever_the_session_time_zone(client, db_session, zone):
+    """`date_trunc` on a timestamptz follows the session's TimeZone unless told
+    otherwise. A paper published at 23:30 UTC on 31 January belongs to January —
+    not to February for a server configured east of Greenwich."""
+    late_january = datetime(2024, 1, 31, 23, 30, tzinfo=UTC)
+    early_february = datetime(2024, 2, 1, 0, 30, tzinfo=UTC)
+    seed(
+        db_session,
+        [
+            record("2401.1", published=late_january, authors=["A"], categories=["cs.LG"]),
+            record("2402.1", published=early_february, authors=["B"], categories=["cs.LG"]),
+        ],
+    )
+    db_session.execute(text(f"SET TIME ZONE '{zone}'"))
+
+    buckets = client.get("/stats/papers-over-time").json()
+    january_only = client.get("/stats/papers-over-time?to=2024-01-31").json()
+    february_only = client.get("/stats/papers-over-time?from=2024-02-01").json()
+
+    assert buckets == [
+        {"period": "2024-01-01", "category": "cs.LG", "count": 1},
+        {"period": "2024-02-01", "category": "cs.LG", "count": 1},
+    ]
+    assert january_only == buckets[:1]
+    assert february_only == buckets[1:]
 
 
 def test_an_invalid_granularity_is_rejected_not_crashed(client):

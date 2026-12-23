@@ -8,9 +8,14 @@ Five recent entries from the configured categories — the happy path, exactly a
 Regenerate with the project's own CLI:
 
 ```bash
-docker compose run --rm app python -m app.ingest.cli probe \
-    --pages 1 --page-size 25 --out tests/fixtures/arxiv_sample.xml
+docker compose run --name fixture-pull app arxiv-pipeline probe \
+    --pages 1 --page-size 25 --out /tmp/arxiv_sample.xml
+docker cp fixture-pull:/tmp/arxiv_sample.xml tests/fixtures/arxiv_sample.xml
+docker rm fixture-pull
 ```
+
+(`tests/` is mounted read-only in the container, so the page is written inside it and copied
+out, which works whatever user id the host runs as.)
 
 Note that `test_parser.py` asserts on specific values from this file (arXiv ids, author names,
 entry count), so regenerating it means updating those expectations.

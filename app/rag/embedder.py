@@ -9,11 +9,12 @@ it; doing it per request would make `/ask` unusable. It loads once, on first use
 **Queries need an explicit prefix, and fastembed does not add it.** bge models
 are asymmetric: a question should be encoded with "Represent this sentence for
 searching relevant passages:" in front of it, while passages are encoded bare.
-fastembed documents `query_embed()` as doing this — but measured on **fastembed
-0.8.0 with bge-small-en-v1.5, `query_embed()` and `embed()` return byte-identical
-vectors for the same input**, so it does nothing here. The prefix is therefore
-applied explicitly below. Relying on `query_embed()` would have quietly cost
-retrieval quality with nothing in the logs to show for it.
+fastembed documents `query_embed()` as doing this — but measured with
+bge-small-en-v1.5 on **fastembed 0.8.0 and again on 0.10.0, `query_embed()` and
+`embed()` return byte-identical vectors for the same input**, so it does nothing
+here. The prefix is therefore applied explicitly below. Relying on
+`query_embed()` would have quietly cost retrieval quality with nothing in the
+logs to show for it.
 
 **What gets embedded** is `[categories] title\n\nabstract`. Prepending the
 category codes costs nothing and gives the encoder topical anchoring; what you
@@ -23,13 +24,16 @@ embed matters more here than what you embed it with.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
-
-from fastembed import TextEmbedding
+from typing import TYPE_CHECKING, Any
 
 from app.config import Settings, get_settings
+
+if TYPE_CHECKING:
+    from fastembed import TextEmbedding
 
 logger = logging.getLogger(__name__)
 
@@ -37,17 +41,30 @@ logger = logging.getLogger(__name__)
 # which is worth counting rather than discovering later.
 MAX_SEQUENCE_TOKENS = 512
 
-# What bge expects in front of a search query. fastembed 0.8.0 does not apply it
+# What bge expects in front of a search query. fastembed does not apply it
 # (`query_embed` is identity for this model), so we do.
 BGE_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
+# `lru_cache` deduplicates results, not concurrent first calls: two requests
+# arriving together would each load the model. The lock makes loading happen once.
+_load_lock = threading.Lock()
+
 
 @lru_cache(maxsize=4)
-def _load_model(model_name: str) -> TextEmbedding:
+def _load_cached(model_name: str) -> TextEmbedding:
+    # Imported here, not at module scope: fastembed pulls in onnxruntime, and
+    # nothing should pay for that until a model is actually needed.
+    from fastembed import TextEmbedding
+
     logger.info("loading embedding model %s (first call only)", model_name)
     model = TextEmbedding(model_name)
     logger.info("embedding model ready")
     return model
+
+
+def _load_model(model_name: str) -> TextEmbedding:
+    with _load_lock:
+        return _load_cached(model_name)
 
 
 def build_embedding_text(title: str, abstract: str, categories: Sequence[str]) -> str:
@@ -91,6 +108,10 @@ class Embedder:
     def _model(self) -> TextEmbedding:
         return _load_model(self._model_name)
 
+    def load(self) -> None:
+        """Load the model now rather than on first use."""
+        _load_model(self._model_name)
+
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         """Encode passages for storage."""
         return [vector.tolist() for vector in self._model.embed(list(texts))]
@@ -98,11 +119,12 @@ class Embedder:
     def embed_query(self, text: str) -> list[float]:
         """Encode a question, with the asymmetric prefix applied explicitly.
 
-        Not `query_embed()`: on fastembed 0.8.0 that is identical to `embed()` for
-        this model, so it would leave the prefix off. See the module docstring.
+        Not `query_embed()`: that is identical to `embed()` for this model, so
+        it would leave the prefix off. See the module docstring.
         """
         prefixed = f"{BGE_QUERY_PREFIX}{text}" if self._uses_bge_prefix else text
-        return next(iter(self._model.embed([prefixed]))).tolist()
+        vector: list[float] = next(iter(self._model.embed([prefixed]))).tolist()
+        return vector
 
     @property
     def _uses_bge_prefix(self) -> bool:
@@ -135,13 +157,12 @@ class Embedder:
                 report.truncated += 1
         return report
 
-    def _tokenizer(self):
+    def _tokenizer(self) -> Any | None:
         """fastembed does not promise this attribute; treat it as best-effort."""
-        try:
-            return self._model.model.tokenizer  # type: ignore[attr-defined]
-        except AttributeError:
+        tokenizer = getattr(self._model.model, "tokenizer", None)
+        if tokenizer is None:
             logger.debug("tokenizer not reachable on this fastembed build; estimating instead")
-            return None
+        return tokenizer
 
 
 @lru_cache(maxsize=1)

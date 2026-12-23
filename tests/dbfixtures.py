@@ -6,11 +6,14 @@ and migrated by the fixture. Two reasons for that rather than reusing the main o
 * `TRUNCATE` between tests would destroy a developer's ingested corpus, and
   re-fetching it costs real requests against a rate-limited API.
 * Migrating a fresh database on every session proves the migration works from
-  scratch — which is itself a graded requirement — rather than only proving it
+  scratch — which is itself a requirement — rather than only proving it
   works against whatever state happens to be lying around.
 
 When no server is reachable the fixtures skip, so `pytest` outside Docker stays
-green without pretending the integration tests ran.
+green without pretending the integration tests ran. CI sets
+`REQUIRE_TEST_DATABASE=1`, which turns that skip into a failure: there, a missing
+database means the job is misconfigured, and a quiet skip would be a green build
+that tested nothing.
 """
 
 from __future__ import annotations
@@ -19,6 +22,8 @@ import os
 from collections.abc import Iterator
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
@@ -105,10 +110,21 @@ def database_url() -> str:
             # Reachable but refusing us — a misconfiguration, not an absent server.
             # Skipping here would make a broken setup look like a green suite.
             raise
+        if os.environ.get("REQUIRE_TEST_DATABASE"):
+            pytest.fail(f"REQUIRE_TEST_DATABASE is set but no Postgres is reachable: {exc}")
         pytest.skip(f"no Postgres reachable for integration tests: {exc}")
 
     _migrate(target)
     return target
+
+
+def alembic_config(url: str) -> Config:
+    """An Alembic config aimed at `url`, which `migrations/env.py` then honours."""
+    config = Config("alembic.ini")
+    config.set_main_option("script_location", "migrations")
+    # configparser reads `%` as interpolation; a percent-encoded password needs escaping.
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    return config
 
 
 def _migrate(url: str) -> None:
@@ -118,20 +134,7 @@ def _migrate(url: str) -> None:
     the migration were broken — and "migrations so the schema is reproducible from
     scratch" is the thing being tested.
     """
-    from alembic import command
-    from alembic.config import Config
-
-    from app.config import get_settings
-
-    settings = get_settings()
-    previous = settings.database_url
-    settings.database_url = url  # migrations/env.py reads the URL from Settings
-    try:
-        config = Config("alembic.ini")
-        config.set_main_option("script_location", "migrations")
-        command.upgrade(config, "head")
-    finally:
-        settings.database_url = previous
+    command.upgrade(alembic_config(url), "head")
 
 
 @pytest.fixture
@@ -141,7 +144,7 @@ def db_session(database_url: str) -> Iterator[Session]:
     with engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {', '.join(TABLES)} RESTART IDENTITY CASCADE"))
 
-    factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
     session = factory()
     try:
         yield session

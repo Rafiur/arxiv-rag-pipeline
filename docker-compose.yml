@@ -1,3 +1,30 @@
+# Local development stack: Postgres with pgvector, a one-shot migration, and the
+# API. Works on a fresh clone with no `.env` at all — every value below has a
+# default that matches app/config.py — and `.env` overrides whatever it names.
+
+x-app: &app
+  build:
+    context: .
+    # The image with test and lint tooling: this stack is also where the tests run.
+    target: dev
+  image: arxiv-rag-pipeline:dev
+  env_file:
+    - path: .env
+      required: false
+  volumes:
+    # Source is mounted so the CLI and tests run against the working tree
+    # without a rebuild. The image still contains a full copy for deployment.
+    - ./app:/srv/app:ro
+    - ./tests:/srv/tests:ro
+    - ./scripts:/srv/scripts:ro
+    - ./migrations:/srv/migrations:ro
+    # Raw feed pages are kept in a volume, so the cache survives `--rm` runs and
+    # a rebuilt image. This is what makes re-ingesting cost zero requests.
+    # A named volume rather than a host directory, deliberately: Docker creates
+    # a missing bind-mount directory owned by root, which the container's
+    # non-root user then cannot write to on Linux.
+    - rawcache:/srv/data
+
 services:
   db:
     # pgvector's image is stock Postgres 16 with the extension available, so one
@@ -10,11 +37,12 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      # Host port is configurable so this stack can coexist with other
-      # projects already bound to the default.
-      - "${DB_PORT:-5432}:5432"
+      # Bound to loopback: a development database with a default password has no
+      # business listening on the machine's network interfaces. The host port is
+      # configurable so this stack can coexist with other projects.
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     healthcheck:
-      # `app` waits on this, so migrations never race an unready server.
+      # `migrate` waits on this, so migrations never race an unready server.
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-arxiv} -d ${POSTGRES_DB:-arxiv}"]
       interval: 5s
       timeout: 5s
@@ -24,9 +52,7 @@ services:
   migrate:
     # One-shot: brings the schema up to head, then exits. `app` waits for it to
     # succeed, so `docker compose up` needs no manual migration step.
-    build: .
-    env_file:
-      - .env
+    <<: *app
     depends_on:
       db:
         condition: service_healthy
@@ -34,30 +60,27 @@ services:
     restart: "no"
 
   app:
-    build: .
-    env_file:
-      - .env
+    <<: *app
     depends_on:
       db:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    # Our own middleware logs each request as JSON with a request id;
-    # uvicorn's access log would duplicate it in a different format.
-    command:
-      ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8100",
-       "--no-access-log"]
     ports:
-      - "${API_PORT:-8100}:8100"
-    volumes:
-      # Source is mounted so the CLI and tests run against the working tree
-      # without a rebuild. The image still contains a full copy for deployment.
-      - ./app:/srv/app:ro
-      - ./tests:/srv/tests:ro
-      - ./scripts:/srv/scripts:ro
-      # Raw feed pages live on the host, so the cache survives `--rm` runs and
-      # a rebuilt image. This is what makes re-ingesting cost zero requests.
-      - ./data:/srv/data
+      # Loopback only: the API has no authentication.
+      - "127.0.0.1:${API_PORT:-8100}:8100"
+    healthcheck:
+      # Readiness, so anything that waits on `app` waits for a working database too.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
 volumes:
   pgdata:
+  rawcache:

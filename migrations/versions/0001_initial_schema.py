@@ -119,7 +119,7 @@ def upgrade() -> None:
     )
     # At ~1,200 vectors an exact scan is already fast and has perfect recall, so
     # this index is not buying speed today — it is here because the corpus will
-    # not stay at 1,200. See the README; the tradeoff is stated honestly there.
+    # not stay at 1,200. The README states the tradeoff.
     op.execute(
         "CREATE INDEX ix_paper_embeddings_hnsw ON paper_embeddings "
         "USING hnsw (embedding vector_cosine_ops)"

@@ -23,6 +23,7 @@ import json
 import logging
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ class CacheKey:
     sort_order: str
 
     @classmethod
-    def from_dict(cls, data: dict) -> CacheKey | None:
+    def from_dict(cls, data: dict[str, Any]) -> CacheKey | None:
         try:
             return cls(
                 search_query=str(data["search_query"]),

@@ -92,7 +92,9 @@ def test_pages_from_a_different_query_are_discarded(tmp_path):
     RawPageCache(directory, KEY).write(0, "<feed>ai papers</feed>")
 
     other = CacheKey(
-        search_query="cat:cs.CL", page_size=100, sort_by="lastUpdatedDate",
+        search_query="cat:cs.CL",
+        page_size=100,
+        sort_by="lastUpdatedDate",
         sort_order="descending",
     )
 
@@ -105,7 +107,9 @@ def test_pages_from_a_different_page_size_are_discarded(tmp_path):
     RawPageCache(directory, KEY).write(0, "<feed>five entries</feed>")
 
     smaller = CacheKey(
-        search_query=KEY.search_query, page_size=5, sort_by=KEY.sort_by,
+        search_query=KEY.search_query,
+        page_size=5,
+        sort_by=KEY.sort_by,
         sort_order=KEY.sort_order,
     )
 
@@ -117,7 +121,9 @@ def test_pages_from_a_different_sort_order_are_discarded(tmp_path):
     RawPageCache(directory, KEY).write(0, "<feed/>")
 
     ascending = CacheKey(
-        search_query=KEY.search_query, page_size=KEY.page_size, sort_by="submittedDate",
+        search_query=KEY.search_query,
+        page_size=KEY.page_size,
+        sort_by="submittedDate",
         sort_order="ascending",
     )
 
@@ -257,8 +263,6 @@ def test_the_manifest_records_the_page_size_actually_used(settings):
     client = build(settings, handler)
     client.fetch_page(start=0, max_results=5)
 
-    stored = json.loads(
-        (client.cache.directory / MANIFEST_NAME).read_text(encoding="utf-8")
-    )
+    stored = json.loads((client.cache.directory / MANIFEST_NAME).read_text(encoding="utf-8"))
 
     assert stored["page_size"] == 5

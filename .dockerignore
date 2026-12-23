@@ -1,7 +1,11 @@
+# The Dockerfile copies named paths only, so this is about keeping the build
+# context small and keeping secrets out of it, not about what lands in the image.
 .git/
+.github/
 .gitignore
 .idea/
 .vscode/
+.claude/
 .env
 .venv/
 venv/
@@ -11,8 +15,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-CLAUDE.md
-CLAUDE_1.md
-img.png
-.claude/
+.coverage
+htmlcov/
 data/

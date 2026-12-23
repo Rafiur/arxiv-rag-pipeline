@@ -1,11 +1,11 @@
 """`POST /ask` endpoint tests.
 
 The pipeline itself is covered in `test_rag.py`; this is about the HTTP surface —
-validation, status codes, response shape, and the two operational failures a
-reviewer is most likely to hit (no API key, nothing indexed).
+validation, status codes, response shape, and the operational failures a first
+user is most likely to hit (no API key, an exhausted quota, a slow provider).
 
-The `Answerer` is patched at its construction point so these tests need neither a
-key nor a model download.
+The `Answerer` is replaced through FastAPI's dependency overrides, so these tests
+need neither a key nor a model download.
 """
 
 from __future__ import annotations
@@ -13,9 +13,16 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.deps import session_dependency
+from app.api.deps import get_answerer
 from app.api.main import create_app
-from app.rag.answerer import ABSTAIN_MESSAGE, Answer, AnswererError, MissingApiKey
+from app.rag.answerer import (
+    ABSTAIN_MESSAGE,
+    Answer,
+    AnswererError,
+    LLMRateLimited,
+    LLMTimeout,
+    MissingApiKey,
+)
 from app.rag.retriever import Candidate
 
 
@@ -31,24 +38,31 @@ def candidate(arxiv_id: str = "2401.00001", *, score: float = 4.2) -> Candidate:
     )
 
 
+class StubAnswerer:
+    """Answers with whatever function the test installs, and records the questions."""
+
+    def __init__(self) -> None:
+        self.answer_fn = None
+        self.questions: list[str] = []
+
+    def answer(self, question: str) -> Answer:
+        self.questions.append(question)
+        return self.answer_fn(question)
+
+
 @pytest.fixture
-def client(monkeypatch):
+def client():
     """A client whose Answerer is whatever the test installs."""
     application = create_app()
-    application.dependency_overrides[session_dependency] = lambda: None
+    stub = StubAnswerer()
+    application.dependency_overrides[get_answerer] = lambda: stub
 
     def install(answer_fn):
-        class StubAnswerer:
-            def __init__(self, *a, **k):
-                pass
-
-            def answer(self, session, question):
-                return answer_fn(question)
-
-        monkeypatch.setattr("app.api.routes_ask.Answerer", StubAnswerer)
+        stub.answer_fn = answer_fn
 
     with TestClient(application) as test_client:
         test_client.install = install  # type: ignore[attr-defined]
+        test_client.stub = stub  # type: ignore[attr-defined]
         yield test_client
 
 
@@ -100,9 +114,7 @@ def test_source_urls_point_at_the_abstract_page(client):
 
 
 def test_abstaining_returns_no_sources(client):
-    client.install(
-        lambda q: Answer(text=ABSTAIN_MESSAGE, abstained=True, best_rerank_score=-8.0)
-    )
+    client.install(lambda q: Answer(text=ABSTAIN_MESSAGE, abstained=True, best_rerank_score=-8.0))
 
     body = client.post("/ask", json={"question": "price of rice in Dhaka"}).json()
 
@@ -152,6 +164,40 @@ def test_an_upstream_llm_failure_is_502(client):
     assert client.post("/ask", json={"question": "How is RL used?"}).status_code == 502
 
 
+def test_an_exhausted_quota_is_503_with_retry_after(client):
+    """Our upstream is out of quota: "come back later", and say when if we know."""
+
+    def raise_limited(question):
+        raise LLMRateLimited("gemini rate limit reached; retry in about 14s", retry_after=13.5)
+
+    client.install(raise_limited)
+    response = client.post("/ask", json={"question": "How is RL used?"})
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "14"
+    assert "rate limit" in response.json()["detail"]
+
+
+def test_a_quota_with_no_known_reset_sends_no_retry_after(client):
+    def raise_limited(question):
+        raise LLMRateLimited("gemini quota exhausted for today")
+
+    client.install(raise_limited)
+    response = client.post("/ask", json={"question": "How is RL used?"})
+
+    assert response.status_code == 503
+    assert "Retry-After" not in response.headers
+
+
+def test_a_provider_timeout_is_504(client):
+    def raise_timeout(question):
+        raise LLMTimeout("gemini did not respond within 30s")
+
+    client.install(raise_timeout)
+
+    assert client.post("/ask", json={"question": "How is RL used?"}).status_code == 504
+
+
 # --- request validation -----------------------------------------------------
 
 
@@ -161,6 +207,19 @@ def test_a_missing_question_is_rejected(client):
 
 def test_an_empty_question_is_rejected(client):
     assert client.post("/ask", json={"question": ""}).status_code == 422
+
+
+def test_a_whitespace_only_question_is_rejected(client):
+    """Three spaces satisfy a naive length check and mean nothing."""
+    assert client.post("/ask", json={"question": "     "}).status_code == 422
+
+
+def test_surrounding_whitespace_is_stripped_before_answering(client):
+    client.install(lambda q: Answer(text=ABSTAIN_MESSAGE, abstained=True))
+
+    client.post("/ask", json={"question": "  How is RL used?\n"})
+
+    assert client.stub.questions == ["How is RL used?"]
 
 
 def test_an_absurdly_long_question_is_rejected(client):

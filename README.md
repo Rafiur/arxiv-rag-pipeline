@@ -16,6 +16,7 @@ storage, aggregation, embedding and reranking all run with no key at all.
 [Running ingestion](#running-ingestion) · [Database schema](#database-schema) ·
 [Aggregation API](#aggregation-api) ·
 [RAG: retrieval design and threshold calibration](#rag-retrieval-design-and-threshold-calibration) ·
+[Operability](#operability) · [Development](#development) ·
 [Design decisions](#design-decisions) ·
 [Assumptions and interpretations](#assumptions-and-interpretations) ·
 [Known limitations](#known-limitations) ·
@@ -24,23 +25,6 @@ storage, aggregation, embedding and reranking all run with no key at all.
 If you are reviewing this and want the short path: [Quickstart](#quickstart) to run it,
 [Design decisions](#design-decisions) for the reasoning,
 [Known limitations](#known-limitations) for what it does not do.
-
-## Status
-
-Built incrementally, stage by stage. Every stage below is complete; the table is kept as a
-map of what the repository contains.
-
-| Stage | Status |
-|---|---|
-| Project scaffold and tooling | done |
-| Docker Compose: Postgres + pgvector, app image | done |
-| arXiv API client — pagination, throttling, 429 backoff, disk cache | done |
-| Atom parser and record normalisation | done |
-| Relational schema and migrations | done |
-| Idempotent ingestion CLI | done |
-| Aggregation API | done |
-| RAG: embed, retrieve, rerank, answer | done |
-| Retrieval measurement: threshold calibration and golden set | done |
 
 ## Architecture
 
@@ -75,38 +59,44 @@ One container is both the relational store and the vector store. See
 
 ## Prerequisites
 
-- Docker and Docker Compose v2
+- Docker with Compose v2.24 or newer
 - A Gemini API key, for `POST /ask` only
+- Optional, for linting and type-checking on the host: [uv](https://docs.astral.sh/uv/)
 
 ## Quickstart
 
 ```bash
-cp .env.example .env          # edit POSTGRES_PASSWORD and DATABASE_URL to match
-docker compose up -d          # Postgres + pgvector, migrations, then the API
-docker compose ps             # db healthy, migrate exited 0
+docker compose up -d --wait   # Postgres + pgvector, migrations, then the API
+docker compose ps -a          # db healthy, migrate exited 0, app healthy
 ```
 
-`up` runs a one-shot `migrate` service before the API starts, so the schema is in place with
-no manual step.
+That is the whole setup. `up` runs a one-shot `migrate` service before the API starts, so the
+schema is in place with no manual step, and every setting has a default, so no `.env` is needed
+to start. To change one — or to set `GEMINI_API_KEY` for `/ask` — copy the template and edit it:
 
-If `8100` or `5432` are already in use on your machine, set `API_PORT` / `DB_PORT` in `.env`
-to anything free. They change only what is published on the host.
+```bash
+cp .env.example .env
+```
+
+Both published ports are bound to `127.0.0.1`. If `8100` or `5432` are already in use on your
+machine, set `API_PORT` / `DB_PORT` in `.env` to anything free; they change only what is published
+on the host.
 
 Check the arXiv client against the live API without touching the database:
 
 ```bash
-docker compose run --rm app python -m app.ingest.cli probe --pages 2 --page-size 5
+docker compose run --rm app arxiv-pipeline probe --pages 2 --page-size 5
 ```
 
-Pages fetched this way are cached under `data/raw/`, so running it again costs no upstream
+Pages fetched this way are cached in a Docker volume, so running it again costs no upstream
 requests. Add `--refresh` to force a live fetch.
 
 Then ingest, embed, and ask:
 
 ```bash
-docker compose run --rm app python -m app.ingest.cli ingest    # ~12 requests, about a minute
-docker compose run --rm app python -m app.ingest.cli reindex   # embed the corpus
-docker compose run --rm app python -m app.ingest.cli status
+docker compose run --rm app arxiv-pipeline ingest    # ~12 requests, about a minute
+docker compose run --rm app arxiv-pipeline reindex   # embed the corpus
+docker compose run --rm app arxiv-pipeline status
 
 curl -s localhost:8100/stats/top-categories
 curl -s -X POST localhost:8100/ask -H 'Content-Type: application/json' \
@@ -115,21 +105,36 @@ curl -s -X POST localhost:8100/ask -H 'Content-Type: application/json' \
 
 `/ask` needs `GEMINI_API_KEY`; everything else runs without one.
 
+The same commands have short names — `make up`, `make ingest`, `make reindex`, `make status`,
+`make test` — and `make` on its own lists them.
+
 ### Running the tests
 
 ```bash
-docker compose run --rm app pytest -q
+docker compose run --rm app pytest        # or: make test
 ```
 
-Unit tests need neither Docker nor network — the arXiv client is driven through
+Most of the suite needs neither Docker nor network — the arXiv client is driven through
 `httpx.MockTransport` with an injected clock, so throttling and backoff are asserted rather than
-waited out. Database-backed tests are marked `integration`.
+waited out, and the three models behind `/ask` are replaced with fakes. Two markers cover the
+rest:
 
-To run them outside Docker you need Python 3.12 or newer:
+| Marker | Needs | Without it |
+|---|---|---|
+| `integration` | a Postgres with pgvector | skipped, with the reason shown |
+| `slow` | the real embedding model (downloaded on first use) | deselect with `-m "not slow"` |
+
+The database-backed tests create and migrate their own `<database>_test` database, so they never
+touch an ingested corpus, and they run the real Alembic migrations rather than `create_all`.
+`tests/test_packaging.py` compares repository files that are not copied into the image, so it
+skips inside the container, saying so, and runs on the host and in CI.
+
+To run on the host you need Python 3.12 or newer and [uv](https://docs.astral.sh/uv/):
 
 ```bash
-python -m venv .venv && .venv/bin/pip install -e ".[dev]"
-.venv/bin/pytest -q
+uv sync                                   # .venv, from uv.lock
+uv run pytest -m "not slow"               # database tests skip unless one is reachable
+TEST_DATABASE_URL=postgresql+psycopg://arxiv:change-me@localhost:5432/arxiv uv run pytest
 ```
 
 ## Environment variables
@@ -144,8 +149,13 @@ setup and lets `docker compose up` work on a fresh clone. `.env` carries what is
 deployment-specific — the database URL, the API key, host ports — and overrides anything it
 names.
 
-The cost of that arrangement is two places a default can live, and they can drift. If you have
-an old `.env`, diff it against the template before assuming a setting is active:
+The cost of that arrangement is two places a default is written down, and two copies drift. So
+the template is checked rather than trusted: `tests/test_packaging.py` loads `.env.example` as
+if it were a real `.env` and fails unless the result is identical to the built-in defaults, and
+unless it documents every setting and no others. An out-of-range value (`ARXIV_PAGE_SIZE=0`,
+`RAG_TOP_K` larger than `RAG_CANDIDATE_K`) is rejected at startup, naming the variable.
+
+If you have an old `.env`, diff it against the template before assuming a setting is active:
 
 ```bash
 diff <(grep -o '^[A-Z_]*' .env.example | sort) <(grep -o '^[A-Z_]*' .env | sort)
@@ -155,25 +165,30 @@ diff <(grep -o '^[A-Z_]*' .env.example | sort) <(grep -o '^[A-Z_]*' .env | sort)
 |---|---|---|
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `arxiv` / `change-me` / `arxiv` | Credentials for the `db` container |
 | `DATABASE_URL` | `postgresql+psycopg://arxiv:change-me@db:5432/arxiv` | SQLAlchemy URL; must match the three above |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` / `DB_POOL_TIMEOUT` / `DB_POOL_RECYCLE` | `5` / `10` / `30` / `1800` | Connection pool — see [Connection pooling](#connection-pooling) |
+| `ARXIV_API_URL` | `https://export.arxiv.org/api/query` | The endpoint; HTTPS on purpose — see [Assumptions](#assumptions-and-interpretations) |
 | `ARXIV_CATEGORIES` | `cs.AI,cs.LG,cs.CL` | Comma-separated; becomes `cat:cs.AI OR cat:cs.LG OR …` |
 | `ARXIV_TARGET_COUNT` | `1200` | How many papers a full ingest aims for |
 | `ARXIV_PAGE_SIZE` | `100` | Entries per request; arXiv's own ceiling is higher but 100 is polite |
 | `ARXIV_MIN_REQUEST_INTERVAL` | `5.0` | Seconds between requests. arXiv documents ≥3; we use 5 — see below |
 | `ARXIV_MAX_RETRIES` | `5` | Total attempts per page, first try included |
 | `ARXIV_BACKOFF_BASE_SECONDS` | `30` | Throttle backoff start; doubles each attempt. Ignored when `Retry-After` is sent |
+| `ARXIV_TIMEOUT` | `60` | Read timeout per request; generous because arXiv stalls 10–20 s when throttling |
 | `ARXIV_RAW_CACHE_DIR` | `data/raw` | Raw feed pages cached here so re-runs cost no upstream requests |
 | `ARXIV_CONTACT_EMAIL` | _(unset)_ | Optional; appended to the `User-Agent` |
-| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | fastembed model, 384-dim, ONNX, CPU |
-| `EMBEDDING_DIM` | `384` | Must match the `vector(N)` column; changing it needs a migration |
+| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | fastembed model, ONNX, CPU. Must be 384-dimensional: the width is part of the column type, and `reindex` refuses a model of another width with a message saying so |
 | `RERANK_MODEL` | `jinaai/jina-reranker-v1-turbo-en` | Cross-encoder used to rerank vector candidates. 0.15 GB; `bge-reranker-base` is 1.04 GB |
 | `GEMINI_API_KEY` | _(unset)_ | Required only for `POST /ask` |
 | `GEMINI_MAX_RETRIES` / `GEMINI_BACKOFF_SECONDS` | `3` / `2.0` | Retry on 429 and 5xx; the server's own retry hint wins when it sends one |
 | `GEMINI_MODEL` | `gemini-flash-lite-latest` | An alias, and the lite tier — see [Choosing the model](#choosing-the-model) |
+| `GEMINI_TIMEOUT` | `30` | Seconds allowed per attempt. The SDK's own default is to wait indefinitely |
+| `GEMINI_MAX_RETRY_WAIT` | `20` | The longest one request will sleep between attempts; a longer provider hint fails the request at once with `Retry-After` |
 | `RAG_CANDIDATE_K` | `20` | Candidates pulled by vector search before reranking |
 | `RAG_TOP_K` | `5` | Documents that survive reranking and enter the prompt |
 | `RAG_MIN_RERANK_SCORE` | `-3.0` | Abstain below this. Measured with `scripts/calibrate.py`, not guessed — see the RAG section |
-| `LOG_LEVEL` | `INFO` | |
-| `API_PORT` / `DB_PORT` | `8100` / `5432` | Host ports Compose publishes on. Change them if those ports are taken; nothing inside the Docker network uses them |
+| `RAG_PRELOAD_MODELS` | `false` | Load both models at API startup instead of on the first `/ask` (about ten seconds either way) |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
+| `API_PORT` / `DB_PORT` | `8100` / `5432` | Host ports Compose publishes on, bound to `127.0.0.1`. Change them if those ports are taken; nothing inside the Docker network uses them |
 
 ### Connection pooling
 
@@ -280,7 +295,10 @@ serving pages from a different result set. That check is load-bearing: `probe --
 otherwise leave five-entry pages that a later hundred-entry ingest would happily accept, silently
 ingesting 5% of each page.
 
-`data/` is gitignored. Delete it to force a full refetch.
+Under Compose the cache directory is a named volume (`rawcache`) rather than a folder in the
+checkout. Docker creates a missing bind-mount directory owned by root, which the image's non-root
+user cannot write to on Linux; a named volume inherits the right owner from the image and works
+on any host. `ingest --refresh` refetches, and `reset --yes --include-cache` empties it.
 
 **If you hit sustained 429s**, waiting is the only fix — it is an IP-level condition on the API
 endpoint specifically (`arxiv.org` and the OAI-PMH endpoint kept answering normally throughout).
@@ -317,14 +335,15 @@ deliberately crude and its limits are named under [Known limitations](#known-lim
 ## Running ingestion
 
 ```bash
-docker compose up -d                                    # db migrated automatically
-docker compose run --rm app python -m app.ingest.cli ingest
-docker compose run --rm app python -m app.ingest.cli status
+docker compose up -d --wait                          # db migrated automatically
+docker compose run --rm app arxiv-pipeline ingest
+docker compose run --rm app arxiv-pipeline status
 ```
 
 | Command | What it does |
 |---|---|
 | `ingest [--target N] [--page-size N] [--start N] [--refresh]` | Fetch, parse and upsert. Safe to re-run |
+| `reindex [--all] [--batch-size N]` | Embed papers whose embedding is missing, stale, or from another model. Commits per batch, so an interrupted run resumes |
 | `reset --yes [--include-cache]` | Wipe papers, authors, categories, links and embeddings |
 | `status` | Row counts, papers awaiting embedding, date range, cached pages |
 | `probe [--pages N] [--page-size N] [--out PATH]` | Exercise the client without touching the database |
@@ -356,6 +375,17 @@ upstream metadata touch would trigger a pointless re-encode.
 
 `first_seen_at` is ours rather than arXiv's and survives every later revision; `last_ingested_at`
 records the most recent run that touched the row.
+
+Two properties hold beyond the current corpus size, and both are tested:
+
+- **Statement size does not grow with the run.** Postgres caps a statement at 65,535 bind
+  parameters, and a multi-row `INSERT` spends one per column per row — so a single statement for
+  the whole run works at 1,200 papers and fails outright near 5,000. Papers are written 500 at a
+  time and no statement carries more than 1,000 rows. A run is still one transaction: it lands
+  completely or not at all.
+- **Overlapping runs queue instead of colliding.** Each run takes a transaction-scoped advisory
+  lock. Without it, a scheduled run starting while a manual one is still going would have both
+  rewriting the same link rows and failing on the join tables' primary keys.
 
 A run reports what it did:
 
@@ -407,7 +437,7 @@ A run reports what it did:
 the aggregation API has to answer "top authors by paper count" and "papers per category over time".
 With arrays those are string-splitting exercises; with join tables they are `GROUP BY`. Author order
 is meaningful, so `paper_authors.position` preserves it, and exactly one `paper_categories` row per
-paper carries `is_primary`.
+paper carries `is_primary` — a partial unique index makes the database itself refuse a second.
 
 **Two deliberate denormalisations.** `papers.primary_category` duplicates the flagged join row,
 making the common filter a single-table scan while the join table keeps the full truth.
@@ -431,7 +461,15 @@ and HNSW on the embedding column.
 
 Alembic, in `migrations/`. The first migration is written by hand rather than autogenerated:
 `CREATE EXTENSION IF NOT EXISTS vector` has to run *before* the `vector(384)` column can exist, and
-autogenerate knows about neither that nor the HNSW index.
+autogenerate knows about neither that nor the HNSW index. The second adds the one-primary-category
+index as its own revision rather than by editing the first, because a migration that has run
+anywhere is history.
+
+Hand-written migrations and ORM models are two descriptions of one schema, and they drift
+silently. `tests/test_migrations.py` migrates an empty database and then asks Alembic's
+autogenerate to compare it with the models; any difference — a column, a type, an index that
+exists on one side only — fails the build. The models therefore declare every index, HNSW
+included. The same module checks that `downgrade base` followed by `upgrade head` works.
 
 `docker compose up` runs a one-shot `migrate` service that brings the schema to head before the API
 starts, so a clean checkout needs no manual migration step. The integration tests migrate a
@@ -479,7 +517,14 @@ curl -s localhost:8100/health
 ```
 
 Returns **503** when the database is unreachable. A 200 carrying `"database": "down"` would be a
-health check that never fails.
+health check that never fails. `embedded` counts the papers whose embedding matches their current
+text *and* the configured model — the ones retrieval can use — so it drops to zero the moment
+`EMBEDDING_MODEL` changes and climbs back as `reindex` runs.
+
+This is the **readiness** check. `GET /livez` is the **liveness** check: it touches no dependency
+and says only that the process is serving, so a restart policy built on it never restarts a
+healthy process because the database blinked. The image's `HEALTHCHECK` uses `/livez`; Compose
+waits on `/health`.
 
 ### `GET /stats/top-categories?limit=10`
 
@@ -541,7 +586,7 @@ the average.
 |---|---|---|
 | `granularity` | `month` | `month` or `year`; anything else is a 422 |
 | `category` | — | Restrict to one code, e.g. `cs.AI` |
-| `from` / `to` | — | Inclusive date bounds |
+| `from` / `to` | — | Inclusive date bounds, as UTC dates. `from` later than `to` is a 422 |
 | `primary_only` | `false` | Count each paper only under its primary category |
 
 ```bash
@@ -565,6 +610,14 @@ decorative here. Pass `primary_only=true` for the partition that sums to the pap
 
 The current corpus is 1,200 papers across 92 categories, so `top-categories` sums to well over
 1,200 — `cs.AI` 634 and `cs.LG` 599 overlap heavily.
+
+**Buckets are UTC, and the query says so.** `date_trunc` on a `timestamptz` truncates in the
+database session's time zone, so the obvious query puts a paper published at 23:30 UTC on 31
+January into February for any session east of Greenwich — and returns different buckets from two
+servers configured differently. The column is converted to UTC before truncating, and the date
+bounds are half-open UTC ranges on the bare column, which also keeps them answerable from the
+`published_at` index. A test runs the endpoint under three session time zones and expects one
+answer.
 
 ## RAG: retrieval design and threshold calibration
 
@@ -602,10 +655,18 @@ encoder topical anchoring. What you embed matters more here than what you embed 
 
 **Queries get an explicit prefix.** bge models are asymmetric: a question should be encoded with
 `Represent this sentence for searching relevant passages: ` in front of it, passages bare.
-fastembed documents `query_embed()` as doing this — but on **fastembed 0.8.0 with
-bge-small-en-v1.5, `query_embed()` and `embed()` return byte-identical vectors**. Verified directly;
-the prefix is therefore applied in `app/rag/embedder.py` rather than trusted to the library. Taking
-the documentation at its word would have silently cost retrieval quality with nothing in the logs.
+fastembed documents `query_embed()` as doing this — but with bge-small-en-v1.5, **`query_embed()`
+and `embed()` return byte-identical vectors**, on fastembed 0.8.0 and again on 0.10.0, the locked
+version. Verified directly; the prefix is therefore applied in `app/rag/embedder.py` rather than
+trusted to the library. Taking the documentation at its word would have silently cost retrieval
+quality with nothing in the logs.
+
+**Retrieval only compares vectors from the model in use.** Two encoders can share a column and a
+width without sharing a space, so a query from one scored against documents from the other
+returns a confident, meaningless ranking. That state is not hypothetical: it is every moment
+between changing `EMBEDDING_MODEL` and `reindex` finishing. The vector search filters on the
+model name stored with each embedding, so during a migration it sees a shrinking set of correct
+vectors instead of a full set of wrong ones.
 
 **Truncation.** bge-small cuts at 512 tokens, and the tokenizer truncates internally — so counting
 tokens naively reports zero truncation forever. The counter checks whether the encoding *reached*
@@ -620,7 +681,11 @@ Two layers, because one is a request and the other is a guarantee:
    plain "the indexed papers don't cover this", `sources` is empty, and **Gemini is never called**.
    A model that is never asked cannot invent an answer.
 2. **Inside the prompt.** Answer only from the numbered context blocks, cite by arXiv id, say so
-   when the context does not support an answer.
+   when the context does not support an answer. These rules are sent as the model's *system
+   instruction*; the abstracts and the question go in the user turn. Both of those are untrusted
+   text — an abstract is whatever someone uploaded to arXiv — so the rules are kept where
+   retrieved text cannot pose as one of them, and they say outright that context is material,
+   not instruction.
 
 The threshold sits on the **rerank score, not cosine similarity**. bge cosine scores are compressed
 into a narrow high band where unrelated text still scores well, so any cutoff there is arbitrary.
@@ -737,6 +802,14 @@ curl -s -X POST localhost:8100/ask \
 Abstaining is a **200**, not an error — declining to answer is a correct outcome. `sources` is
 empty and no LLM call was made.
 
+| Status | When |
+|---|---|
+| `200` | Answered, or abstained (`"abstained": true`) |
+| `422` | Question missing, shorter than 3 characters once trimmed, or longer than 2,000 |
+| `502` | The LLM provider failed or returned nothing usable |
+| `503` | `GEMINI_API_KEY` unset; the provider's quota is exhausted (with `Retry-After` when it said how long); or the database is unreachable |
+| `504` | The provider did not answer within `GEMINI_TIMEOUT` |
+
 ```bash
 curl -s -X POST localhost:8100/ask \
   -H 'Content-Type: application/json' \
@@ -820,18 +893,95 @@ able to actually exercise, an answer that works beats a better answer that 429s.
 **Only papers that clear the threshold become sources.** Retrieval returns 20 candidates and
 reranking keeps 5, but only those clearing the threshold survive into the prompt; the rest are
 dropped rather than padded in. The threshold decides which papers are relevant, not merely
-whether any are — otherwise `sources` would
-list papers the reranker had judged irrelevant, and the prompt would carry four irrelevant abstracts
-as context.
+whether any are — otherwise `sources` would list papers the reranker had judged irrelevant, and
+the prompt would carry four irrelevant abstracts as context.
 
 **The LLM is treated as an unreliable upstream.** Gemini's free tier returns `503 UNAVAILABLE`
 ("high demand") intermittently — observed repeatedly while building this. Those are retried with
 exponential backoff, and a persistent failure surfaces as a **502 naming the cause**
 (`gemini is unavailable right now (http 503); try again shortly`) rather than an anonymous 500.
 
+**Every wait is bounded, because this runs inside an HTTP request.** Each attempt has a timeout
+(the SDK's default is none), and a timed-out attempt is not retried — that would only triple the
+wait. When the provider says how long to back off, that hint is honoured if it fits within
+`GEMINI_MAX_RETRY_WAIT`; if it does not ("retry in 3600s"), the request fails immediately as a
+503 carrying the hint in `Retry-After`, instead of a worker thread sleeping for an hour on behalf
+of a client that left long ago. The provider's raw error text is logged but never returned.
+
+**The database connection is not held across the LLM call.** Retrieval is the only step that
+touches Postgres, so it runs in its own short session and returns the connection to the pool
+before reranking and generation. Held for the whole request, each slow answer would park a
+connection behind the provider, and fifteen of them would drain the pool for `/stats` and
+`/health` as well.
+
 Without `GEMINI_API_KEY` this endpoint returns **503** naming the variable. Everything else in the
 system — ingestion, storage, aggregation, embedding, reranking, and the abstain path — runs with no
 key at all.
+
+## Operability
+
+**One log format, one line per request, an id on every line.** Logs are JSON when not attached to
+a terminal. Each request gets an id — the caller's `X-Request-ID` if it sent a well-formed one,
+otherwise a fresh one — which is attached to every log line the request produces and returned in
+the response header. uvicorn's own loggers are routed through the same formatter, so the process
+does not emit two formats.
+
+The id survives failure, which is the case it exists for. An unhandled exception becomes a plain
+`500 {"detail": "internal server error"}` that still carries `X-Request-ID`, and the traceback is
+logged under the same id. This is why the middleware is written as plain ASGI rather than with
+`@app.middleware("http")`: in the decorator form the context is torn down before the error is
+logged, so the id goes missing on exactly the requests someone will ask about. An inbound id is
+untrusted input that ends up in a header and in every log line, so anything other than a short
+token from `[A-Za-z0-9._-]` is ignored.
+
+**Errors mean what their status says.** A database that is unreachable, or a pool with no
+connection free, is a `503`: the request was fine and can be retried. A bad statement or a
+violated constraint is a bug in this service and stays a `500`, where it gets noticed instead of
+hiding behind a status that tells callers and dashboards to try again.
+
+**`/ask` logs where its time went.** One line per question with the outcome and the milliseconds
+spent in each stage:
+
+```json
+{"time": "2026-12-23T10:08:01+0000", "level": "INFO", "logger": "app.rag.answerer",
+ "message": "abstained", "request_id": "e2e-ask-3", "outcome": "abstained", "sources": 0,
+ "best_rerank_score": -3.992, "embed_ms": 7.8, "retrieve_ms": 5.9, "rerank_ms": 1074.9}
+```
+
+That line is from a real request (an off-topic question, so it abstained and there is no
+`llm_ms`). It also shows where the latency of the local stages actually is: the cross-encoder
+scoring 20 candidates on CPU, not the vector search.
+
+**Model loading is lazy, and safe under concurrency.** The two ONNX models load on first use,
+behind a lock, so two simultaneous first requests load each model once rather than twice.
+`RAG_PRELOAD_MODELS=true` moves that cost to startup.
+
+## Development
+
+```bash
+uv sync                # create .venv from uv.lock
+make check             # ruff, ruff format --check, mypy --strict, lockfile is current
+make test              # the whole suite, inside the Compose stack
+uvx pre-commit install # optional: run the fast checks before each commit
+```
+
+**Dependencies are locked.** `pyproject.toml` states ranges; `uv.lock` pins the exact versions,
+with hashes, that the image and CI install (`uv sync --frozen`). This matters more than usual
+here, because the code depends on library behaviour the documentation gets wrong — fastembed's
+`query_embed()` and the import path of its cross-encoder, both described above. A floating
+install is how that kind of thing breaks on a Tuesday with no commit to blame. To change a
+dependency, edit `pyproject.toml` and run `make lock`.
+
+**The image is built in stages.** `docker build .` produces the runtime image: locked
+dependencies, the application, the two model weights baked in, a non-root user, and no test or
+lint tooling. Compose builds the `dev` target from the same file, which adds that tooling,
+because the Compose stack is also where the tests run.
+
+**CI** (`.github/workflows/ci.yml`) runs on every push and pull request: lint, format and strict
+type-checking; the full test suite against the same `pgvector/pgvector:pg16` image Compose uses;
+and a build of the runtime image. Locally, database-backed tests skip when no Postgres is
+reachable. In CI that skip is turned into a failure (`REQUIRE_TEST_DATABASE=1`), because a
+misconfigured service container would otherwise produce a green build that tested nothing.
 
 ## Design decisions
 
@@ -920,9 +1070,20 @@ Where the brief left room, the interpretation is recorded here rather than chose
   under "what I'd improve" with its implementation.
 - **The connection-pool ceiling is per worker process.** At 5 + 10 that is 15 connections each,
   so about six workers saturate a default Postgres. Fine here, a thing to check before scaling.
-- **The API has no authentication and no rate limiting.** Fine for an assessment running on
-  localhost; not something to expose. `limit` parameters are bounded so a caller cannot ask
-  for an unbounded scan, but that is the only guard.
+- **The API has no authentication and no rate limiting.** Compose publishes it on `127.0.0.1`
+  only, which is the right exposure for something in that state. `limit` parameters and the
+  question length are bounded, but that is the only guard: anyone who can reach `/ask` can
+  spend the Gemini quota.
+- **`/ask` is synchronous and its worst case is long.** Embedding and reranking run on a worker
+  thread, and the Gemini call can take up to `GEMINI_TIMEOUT` per attempt with up to
+  `GEMINI_MAX_RETRY_WAIT` between attempts — bounded, but tens of seconds in the worst case,
+  with the default 40-thread pool as the ceiling on concurrent questions. There is no streaming
+  and no answer cache.
+- **The first `/ask` after startup pays for model loading** (about ten seconds) unless
+  `RAG_PRELOAD_MODELS=true`.
+- **A whole ingest run is held in memory and written in one transaction.** Statements are
+  batched, so nothing breaks as the run grows, but at hundreds of thousands of papers the run
+  should stream page by page and commit as it goes.
 - **`top-authors` inherits the author-identity problem above** — the counts are as approximate
   as the name normalisation is.
 - **Retrieval is semantic only, so exact-token queries are weak.** A question naming a specific
@@ -944,6 +1105,9 @@ Where the brief left room, the interpretation is recorded here rather than chose
   defeat semantic similarity, which these are not.
 - **HNSW trades exact recall for speed this corpus does not need.** At ~1,200 vectors an exact
   scan is both fast and perfectly recalled; the index is there for the corpus this will become.
+- **Citations are requested, not verified.** The model is told to cite by arXiv id and `sources`
+  lists every paper that was in its context, but nothing checks that an id it cites is one it
+  was given, or that a listed source was actually used.
 - **Abstracts are truncated at 512 tokens** by the embedding model. On the current corpus 7
   documents (0.6%) lose their tail, and every `reindex` run reports the count.
 
@@ -990,11 +1154,13 @@ the PDF body with overlap and storing several vectors per paper would let a ques
 specific section that answers it. The schema already supports this — `paper_embeddings` would gain a
 chunk index and lose its one-row-per-paper primary key.
 
-**5. Put the calibration in CI, not just in a script.** The threshold has been re-derived on the
+**5. Run the calibration automatically, not just from a script.** The threshold has been re-derived on the
 full corpus and it holds, but the margin narrowed from 2.34 to 2.21 as the corpus grew from 5
 papers to 1,200 — the closest irrelevant question now sits 0.43 below the cutoff. That trend does
-not obviously continue safely. Running `calibrate.py` as a test, failing when separation drops
-below some margin, would catch a corpus or model change that quietly breaks abstention.
+not obviously continue safely. Running `calibrate.py` on a schedule against the live corpus,
+failing when separation drops below some margin, would catch a corpus or model change that
+quietly breaks abstention. It cannot be an ordinary CI test, because CI has no corpus — which is
+also why CI exercises the abstain logic with fake models rather than real scores.
 
 **6. Background reindexing.** Embedding is synchronous inside the `reindex` command. At 1,200 papers
 that is seconds; at 100,000 it wants a queue — Celery or arq — so ingestion returns immediately and
@@ -1003,6 +1169,6 @@ embedding proceeds behind it, with the staleness flag already in the schema driv
 **7. Auth and rate limiting on `/ask`.** Each call costs a Gemini request. Nothing currently stops a
 caller making them in a loop.
 
-**8. CI.** The test suite is meaningful — 184 tests including migration-from-scratch and real HTTP
-round trips — but nothing runs it automatically. A GitHub Actions workflow standing up Postgres and
-running `pytest` plus `ruff` would catch regressions before they reach a branch.
+**8. Verify citations.** Check every `[arXiv id]` in an answer against the ids that were in the
+context, and return as `sources` only the papers actually cited. That turns "the model was asked
+to cite" into something the response can be held to.

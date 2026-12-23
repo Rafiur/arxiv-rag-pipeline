@@ -6,8 +6,8 @@ two groups separate cleanly around `RAG_MIN_RERANK_SCORE`, the threshold is doin
 its job; if they overlap, it needs moving and the README should say so.
 
 The point is not the number — it is having measured it. "It seemed to work" and
-"irrelevant questions score below -10 while relevant ones score above +5" are very
-different claims to make in an interview.
+"irrelevant questions top out at -3.4 while relevant ones bottom out at -1.2" are
+very different claims.
 
     docker compose run --rm app python scripts/calibrate.py
 """
@@ -17,12 +17,13 @@ from __future__ import annotations
 import sys
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import session_scope
 from app.logging_conf import configure_logging
-from app.rag.embedder import get_embedder
-from app.rag.reranker import get_reranker
+from app.rag.embedder import Embedder, get_embedder
+from app.rag.reranker import Reranker, get_reranker
 from app.rag.retriever import retrieve
 
 # Questions the corpus should answer. Phrased the way someone would actually type
@@ -45,14 +46,17 @@ IRRELEVANT = [
 ]
 
 
-def best_score(session, embedder, reranker, question: str, settings) -> tuple[float, str]:
+def best_score(
+    session: Session, embedder: Embedder, reranker: Reranker, question: str, candidate_k: int
+) -> tuple[float, str]:
     candidates = retrieve(
-        session, embedder.embed_query(question), limit=settings.rag_candidate_k
+        session, embedder.embed_query(question), limit=candidate_k, model=embedder.model_name
     )
     if not candidates:
         return float("-inf"), "(index empty)"
-    top = reranker.rerank(question, candidates, top_k=1)
-    return top[0].rerank_score or 0.0, top[0].title
+    best = reranker.rerank(question, candidates, top_k=1)[0]
+    assert best.rerank_score is not None  # the reranker scores everything it returns
+    return best.rerank_score, best.title
 
 
 def main() -> int:
@@ -71,9 +75,7 @@ def main() -> int:
     results: dict[str, list[float]] = {"relevant": [], "irrelevant": []}
 
     with session_scope() as session:
-        papers = session.execute(
-            text("SELECT count(*) FROM paper_embeddings")
-        ).scalar_one()
+        papers = session.execute(text("SELECT count(*) FROM paper_embeddings")).scalar_one()
         print(f"embedded papers : {papers}")
         if papers < 100:
             print()
@@ -85,7 +87,9 @@ def main() -> int:
         print("-" * 96)
         for label, questions in (("relevant", RELEVANT), ("irrelevant", IRRELEVANT)):
             for question in questions:
-                score, title = best_score(session, embedder, reranker, question, settings)
+                score, title = best_score(
+                    session, embedder, reranker, question, settings.rag_candidate_k
+                )
                 results[label].append(score)
                 verdict = "answer" if score >= threshold else "abstain"
                 flag = " " if (label == "relevant") == (score >= threshold) else "!"

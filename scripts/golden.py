@@ -34,6 +34,7 @@ reporting a misleading zero.
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 
 from sqlalchemy import text
 
@@ -42,7 +43,7 @@ from app.db import session_scope
 from app.logging_conf import configure_logging
 from app.rag.embedder import get_embedder
 from app.rag.reranker import get_reranker
-from app.rag.retriever import retrieve
+from app.rag.retriever import Candidate, retrieve
 
 # (arxiv_id, question). Questions are phrased the way someone would type them,
 # deliberately *not* reusing the paper's title words — a question built out of the
@@ -53,29 +54,46 @@ GOLDEN: list[tuple[str, str]] = [
     # MoveBench: A Benchmark for Global-Scale Wildlife Movement Forecasting
     ("2609.15780", "Is there a benchmark for predicting where wild animals will travel?"),
     # VoiceTrace: Who-Said-What Speech Retrieval
-    ("2609.18521", "How can I search recordings for a particular person saying something, "
-                   "rather than just matching the words?"),
+    (
+        "2609.18521",
+        "How can I search recordings for a particular person saying something, "
+        "rather than just matching the words?",
+    ),
     # Accelerating Diffusion Sampling via Speculative Draft Trees
-    ("2609.17691", "Can speculative decoding ideas be used to make diffusion models "
-                   "sample faster?"),
+    (
+        "2609.17691",
+        "Can speculative decoding ideas be used to make diffusion models sample faster?",
+    ),
     # T-SANDHI: Low-resource Taiwanese Hokkien Speech Recognition
     ("2609.18194", "What actually limits speech recognition accuracy for Taiwanese Hokkien?"),
     # LCAP: Latent Chip Adaptation for Photonic Neural Networks
-    ("2609.16823", "How do you calibrate many manufactured optical computing chips without "
-                   "tuning each one from scratch?"),
+    (
+        "2609.16823",
+        "How do you calibrate many manufactured optical computing chips without "
+        "tuning each one from scratch?",
+    ),
     # Monitoring and Discovering Reward Hacking with Internal Representations
     ("2609.19101", "Do a model's internal activations reveal when it is gaming its reward?"),
     # CVSS-X: Multilingual Speech-to-Speech Translation Corpus
     ("2609.13413", "Is there a dataset for translating spoken English into many other languages?"),
     # Decentralized Gossip Learning for Histopathology Image Classification
-    ("2609.16448", "How does peer-to-peer distributed training compare with federated averaging "
-                   "on breast cancer slide images?"),
+    (
+        "2609.16448",
+        "How does peer-to-peer distributed training compare with federated averaging "
+        "on breast cancer slide images?",
+    ),
     # Large Language Models Develop Belief State Geometry In-Context
-    ("2609.17376", "Do language models build a posterior over hidden states when they learn "
-                   "from sequences in the prompt?"),
+    (
+        "2609.17376",
+        "Do language models build a posterior over hidden states when they learn "
+        "from sequences in the prompt?",
+    ),
     # Amortized Probabilistic Retrieval of Atmospheric CO2 from OCO-2 Spectra
-    ("2606.17413", "Can deep learning speed up estimating carbon dioxide concentrations from "
-                   "satellite spectra?"),
+    (
+        "2606.17413",
+        "Can deep learning speed up estimating carbon dioxide concentrations from "
+        "satellite spectra?",
+    ),
 ]
 
 # Regression floors, not targets. The candidate stage exists to be exhaustive, so
@@ -86,7 +104,7 @@ MIN_RECALL_AT_CANDIDATES = 1.0
 MIN_RECALL_AT_TOP = 0.8
 
 
-def rank_of(arxiv_id: str, candidates) -> int | None:
+def rank_of(arxiv_id: str, candidates: Sequence[Candidate]) -> int | None:
     """1-based position of `arxiv_id`, or None when it is absent."""
     for position, candidate in enumerate(candidates, start=1):
         if candidate.arxiv_id == arxiv_id:
@@ -149,7 +167,12 @@ def main() -> int:
         reciprocal_reranked = 0.0
 
         for arxiv_id, question in scored:
-            candidates = retrieve(session, embedder.embed_query(question), limit=candidate_k)
+            candidates = retrieve(
+                session,
+                embedder.embed_query(question),
+                limit=candidate_k,
+                model=embedder.model_name,
+            )
             vector_rank = rank_of(arxiv_id, candidates)
 
             # Rerank the whole candidate set, not just top_k, so a paper that
@@ -170,17 +193,17 @@ def main() -> int:
             flag = " " if hit else "!"
             vector_cell = str(vector_rank) if vector_rank else "--"
             reranked_cell = str(reranked_rank) if reranked_rank else "--"
-            print(
-                f"{flag}{vector_cell:>4}{reranked_cell:>7}   {arxiv_id:<12}  {question[:62]}"
-            )
+            print(f"{flag}{vector_cell:>4}{reranked_cell:>7}   {arxiv_id:<12}  {question[:62]}")
 
     total = len(scored)
     recall_candidates = found_in_candidates / total
     recall_top = found_in_top / total
 
     print()
-    print(f"recall@{candidate_k:<3} (vector)   : {recall_candidates:.2f}  "
-          f"({found_in_candidates}/{total})")
+    print(
+        f"recall@{candidate_k:<3} (vector)   : {recall_candidates:.2f}  "
+        f"({found_in_candidates}/{total})"
+    )
     print(f"recall@{top_k:<3} (reranked) : {recall_top:.2f}  ({found_in_top}/{total})")
     print(f"MRR before rerank   : {reciprocal_vector / total:.3f}")
     print(f"MRR after rerank    : {reciprocal_reranked / total:.3f}")
@@ -188,9 +211,11 @@ def main() -> int:
 
     ok = True
     if recall_candidates < MIN_RECALL_AT_CANDIDATES:
-        print(f"FAIL: vector recall {recall_candidates:.2f} is below "
-              f"{MIN_RECALL_AT_CANDIDATES:.2f}. The reranker never sees those papers, "
-              f"so no amount of reranking can recover them.")
+        print(
+            f"FAIL: vector recall {recall_candidates:.2f} is below "
+            f"{MIN_RECALL_AT_CANDIDATES:.2f}. The reranker never sees those papers, "
+            f"so no amount of reranking can recover them."
+        )
         ok = False
     if recall_top < MIN_RECALL_AT_TOP:
         print(f"FAIL: post-rerank recall {recall_top:.2f} is below {MIN_RECALL_AT_TOP:.2f}.")

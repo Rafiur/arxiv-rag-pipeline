@@ -107,7 +107,7 @@ class _RetryableResponse(Exception):
 class FeedPage:
     """One page of results.
 
-    `raw_xml` is the untouched response body — session 2's parser consumes it.
+    `raw_xml` is the untouched response body, for `app/arxiv/parser.py` to consume.
     The rest is pagination bookkeeping.
     """
 
@@ -166,7 +166,7 @@ class ArxivClient:
     ) -> None:
         self._settings = settings or get_settings()
         self._sleep = sleep
-        self._cache = cache if cache is not None else self._build_cache()
+        self._cache: RawPageCache = cache if cache is not None else self._build_cache()
         # `--refresh` sets use_cache=False: skip *reading* the cache and go to the
         # network, but still write what comes back, so the next run benefits.
         self._read_cache = use_cache
@@ -181,12 +181,9 @@ class ArxivClient:
             follow_redirects=True,
         )
 
-    def _build_cache(self) -> RawPageCache | None:
-        directory = self._settings.arxiv_raw_cache_dir
-        if directory is None:
-            return None
+    def _build_cache(self) -> RawPageCache:
         return RawPageCache(
-            directory,
+            self._settings.arxiv_raw_cache_dir,
             CacheKey(
                 search_query=self._settings.arxiv_search_query,
                 page_size=self._settings.arxiv_page_size,
@@ -196,7 +193,7 @@ class ArxivClient:
         )
 
     @property
-    def cache(self) -> RawPageCache | None:
+    def cache(self) -> RawPageCache:
         return self._cache
 
     # -- lifecycle ---------------------------------------------------------
@@ -240,7 +237,7 @@ class ArxivClient:
         page there would stop pagination early and report a partial dataset as a
         complete one, which is a far worse outcome than a loud crash.
         """
-        if self._cache is not None and self._read_cache:
+        if self._read_cache:
             cached = self._cache.read(start, page_size=max_results)
             if cached is not None:
                 return _page_from_xml(cached, start)
@@ -271,8 +268,7 @@ class ArxivClient:
                     self._sleep(exc.backoff_seconds(attempt, throttle_base))
                 continue
 
-            if self._cache is not None:
-                self._cache.write(start, page.raw_xml, page_size=max_results)
+            self._cache.write(start, page.raw_xml, page_size=max_results)
             return page
 
         if only_empty_feeds:
@@ -425,9 +421,8 @@ def _read_retry_after(response: httpx.Response) -> float | None:
 def _read_total_results(root: ET.Element) -> int:
     """`<opensearch:totalResults>` — the size of the whole result set."""
     element = root.find(_TOTAL_RESULTS_TAG)
-    if element is None or not (element.text or "").strip():
-        return 0
+    text = (element.text or "").strip() if element is not None else ""
     try:
-        return int(element.text.strip())
+        return int(text)
     except ValueError:
         return 0

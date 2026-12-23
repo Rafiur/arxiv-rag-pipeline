@@ -1,13 +1,15 @@
 """Embed papers that need it, and only those.
 
-The selection rule is the payoff from session 3's change detection: a paper needs
-embedding when it has no `paper_embeddings` row, or when the row's `source_hash`
-no longer matches the paper's `content_hash`. Re-running after a revision
-re-encodes exactly the papers whose text moved, not the whole corpus.
+A paper needs embedding when it has no `paper_embeddings` row, when the row's
+`source_hash` no longer matches the paper's `content_hash`, or when the row was
+produced by a different model. Re-running after a revision re-encodes exactly the
+papers whose text moved, not the whole corpus, and switching models re-embeds
+everything without any special-case code.
 
-A model change is handled the same way: rows recorded under a different `model`
-are stale by definition, so switching models re-embeds everything without any
-special-case code.
+**Each batch is committed as it completes.** Embedding is the slow part of the
+system, so progress is made durable as it goes: a run interrupted at batch 90 of
+100 resumes at batch 91, because the first 90 are already current and the
+selection rule skips them.
 """
 
 from __future__ import annotations
@@ -15,14 +17,19 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any, cast
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import ColumnElement, CursorResult, and_, delete, func, not_, select
 from sqlalchemy.orm import Session
 
-from app.models import Category, Paper, PaperCategory, PaperEmbedding
+from app.models import EMBEDDING_DIM, Category, Paper, PaperCategory, PaperEmbedding
 from app.rag.embedder import Embedder, build_embedding_text, get_embedder
 
 logger = logging.getLogger(__name__)
+
+
+class EmbeddingDimensionError(RuntimeError):
+    """The configured model's output does not fit the vector column."""
 
 
 @dataclass
@@ -41,6 +48,31 @@ class IndexStats:
         ]
 
 
+def _is_current(model_name: str) -> ColumnElement[bool]:
+    """True for an embedding row that matches its paper's text and the model in use.
+
+    The one definition of "current", shared by the selection of what to embed and
+    by every count reported to an operator, so the two cannot disagree.
+    """
+    return and_(
+        PaperEmbedding.source_hash == Paper.content_hash,
+        PaperEmbedding.model == model_name,
+    )
+
+
+def count_current(session: Session, model_name: str) -> int:
+    """How many papers have an embedding that retrieval can actually use."""
+    return (
+        session.scalar(
+            select(func.count())
+            .select_from(PaperEmbedding)
+            .join(Paper, Paper.id == PaperEmbedding.paper_id)
+            .where(_is_current(model_name))
+        )
+        or 0
+    )
+
+
 def select_pending(session: Session, model_name: str, *, rebuild: bool = False) -> list[int]:
     """Ids of papers whose embedding is missing, stale, or from another model."""
     if rebuild:
@@ -49,13 +81,7 @@ def select_pending(session: Session, model_name: str, *, rebuild: bool = False) 
     query = (
         select(Paper.id)
         .outerjoin(PaperEmbedding, PaperEmbedding.paper_id == Paper.id)
-        .where(
-            or_(
-                PaperEmbedding.paper_id.is_(None),
-                PaperEmbedding.source_hash != Paper.content_hash,
-                PaperEmbedding.model != model_name,
-            )
-        )
+        .where(PaperEmbedding.paper_id.is_(None) | not_(_is_current(model_name)))
         .order_by(Paper.id)
     )
     return list(session.scalars(query).all())
@@ -68,7 +94,7 @@ def reindex(
     batch_size: int = 64,
     rebuild: bool = False,
 ) -> IndexStats:
-    """Embed every paper that needs it, in batches."""
+    """Embed every paper that needs it, committing after each batch."""
     embedder = embedder or get_embedder()
     stats = IndexStats()
 
@@ -91,6 +117,7 @@ def reindex(
         stats.truncated += report.truncated
 
         vectors = embedder.embed_documents(texts)
+        _check_dimension(vectors, embedder.model_name)
 
         # Replace rather than update: a paper may have no row at all, and delete
         # plus insert is one code path instead of two.
@@ -104,7 +131,9 @@ def reindex(
             )
             for row, vector in zip(rows, vectors, strict=True)
         )
-        session.flush()
+        # Delete and insert land together, so a reader never sees a paper
+        # without its vector, and the batch survives a later failure.
+        session.commit()
         stats.embedded += len(rows)
         logger.info("embedded %d/%d", stats.embedded, stats.considered)
 
@@ -115,6 +144,16 @@ def reindex(
             stats.embedded,
         )
     return stats
+
+
+def _check_dimension(vectors: Sequence[Sequence[float]], model_name: str) -> None:
+    """Fail with the cause, not with pgvector's complaint about the symptom."""
+    if vectors and len(vectors[0]) != EMBEDDING_DIM:
+        raise EmbeddingDimensionError(
+            f"{model_name} produces {len(vectors[0])}-dimensional vectors but the "
+            f"paper_embeddings column is vector({EMBEDDING_DIM}). Changing the width "
+            f"needs a migration and a full re-embed; see app/models.py."
+        )
 
 
 @dataclass
@@ -159,7 +198,5 @@ def _load_batch(session: Session, paper_ids: Sequence[int]) -> list[_PaperRow]:
 
 
 def _delete_existing(session: Session, paper_ids: Sequence[int]) -> int:
-    result = session.execute(
-        delete(PaperEmbedding).where(PaperEmbedding.paper_id.in_(paper_ids))
-    )
-    return result.rowcount or 0
+    result = session.execute(delete(PaperEmbedding).where(PaperEmbedding.paper_id.in_(paper_ids)))
+    return cast(CursorResult[Any], result).rowcount or 0

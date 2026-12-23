@@ -22,9 +22,9 @@ from app.models import Paper, PaperEmbedding
 logger = logging.getLogger(__name__)
 
 
-@dataclass
+@dataclass(frozen=True)
 class Candidate:
-    """A retrieved paper, before reranking."""
+    """A retrieved paper. `rerank_score` is `None` until the reranker has seen it."""
 
     paper_id: int
     arxiv_id: str
@@ -44,8 +44,18 @@ class Candidate:
         return f"{self.title}\n\n{self.abstract}"
 
 
-def retrieve(session: Session, query_vector: list[float], limit: int) -> list[Candidate]:
-    """The `limit` nearest papers by cosine distance."""
+def retrieve(
+    session: Session, query_vector: list[float], *, limit: int, model: str
+) -> list[Candidate]:
+    """The `limit` nearest papers by cosine distance, among vectors from `model`.
+
+    The model filter is a correctness guard, not an optimisation. Vectors from
+    two encoders share a column and a width but not a space, so comparing a
+    query from one against documents from another returns confident nonsense.
+    That state is real: it is every moment between changing `EMBEDDING_MODEL`
+    and `reindex` finishing. Filtering means retrieval sees a shrinking set of
+    old vectors rather than a silently wrong ranking.
+    """
     distance = PaperEmbedding.embedding.cosine_distance(query_vector).label("distance")
 
     rows = session.execute(
@@ -58,6 +68,7 @@ def retrieve(session: Session, query_vector: list[float], limit: int) -> list[Ca
             distance,
         )
         .join(PaperEmbedding, PaperEmbedding.paper_id == Paper.id)
+        .where(PaperEmbedding.model == model)
         .order_by(distance)
         .limit(limit)
     ).all()

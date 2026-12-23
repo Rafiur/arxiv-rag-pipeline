@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from contextvars import ContextVar
 
 # A context variable rather than a thread local: it follows async tasks correctly,
@@ -21,16 +22,19 @@ request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 _CONFIGURED = False
 
-# Everything the stdlib puts on a LogRecord. Anything else was added by the call
-# site and belongs in the output.
-_STANDARD_FIELDS = frozenset(
-    {
-        "args", "asctime", "created", "exc_info", "exc_text", "filename", "funcName",
-        "levelname", "levelno", "lineno", "module", "msecs", "message", "msg", "name",
-        "pathname", "process", "processName", "relativeCreated", "stack_info",
-        "thread", "threadName", "taskName",
-    }
-)
+# Everything the stdlib puts on a LogRecord, read off a blank one rather than
+# listed by hand so it stays right across Python versions. `message` and
+# `asctime` are added later, by formatting. Anything not in this set was passed
+# by the call site via `extra=` and belongs in the output.
+_STANDARD_FIELDS = frozenset(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {
+    "message",
+    "asctime",
+    "taskName",
+}
+
+# Extras that are not worth a place in a structured log: uvicorn attaches an
+# ANSI-coloured duplicate of its message, meant for a terminal.
+_IGNORED_EXTRAS = frozenset({"color_message"})
 
 
 class JsonFormatter(logging.Formatter):
@@ -53,7 +57,11 @@ class JsonFormatter(logging.Formatter):
 
         # Anything passed via `extra=` rides along.
         for key, value in record.__dict__.items():
-            if key not in _STANDARD_FIELDS and not key.startswith("_"):
+            if (
+                key not in _STANDARD_FIELDS
+                and key not in _IGNORED_EXTRAS
+                and not key.startswith("_")
+            ):
                 payload[key] = value
 
         return json.dumps(payload, default=str)
@@ -79,8 +87,6 @@ def configure_logging(level: str = "INFO", *, json_output: bool | None = None) -
     if _CONFIGURED:
         return
 
-    import sys
-
     if json_output is None:
         json_output = not sys.stderr.isatty()
 
@@ -91,6 +97,21 @@ def configure_logging(level: str = "INFO", *, json_output: bool | None = None) -
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
+
+    # uvicorn installs its own handlers and stops its records propagating, which
+    # would leave its startup and error lines in a second, unstructured format.
+    # Route them through the root handler so the process has one log format.
+    for name in ("uvicorn", "uvicorn.error"):
+        uvicorn_logger = logging.getLogger(name)
+        uvicorn_logger.handlers.clear()
+        uvicorn_logger.propagate = True
+
+    # The request middleware already logs every request once, with its id and
+    # duration. uvicorn's access log would say the same thing a second time, so
+    # it is switched off here rather than by a flag each launcher must remember.
+    access_logger = logging.getLogger("uvicorn.access")
+    access_logger.handlers.clear()
+    access_logger.propagate = False
 
     # These two are informative at INFO but very chatty; they stay at WARNING
     # unless the whole app is in DEBUG.

@@ -1,29 +1,34 @@
 """Command line entry point for ingestion.
 
-Four commands:
+Five commands:
 
-* `probe`  — exercise the arXiv client without touching the database
-* `ingest` — fetch, parse and upsert; safe to re-run
-* `reset`  — wipe the dataset so a fresh import can be run from scratch
-* `status`  — what is currently stored
+* `probe`   — exercise the arXiv client without touching the database
+* `ingest`  — fetch, parse and upsert; safe to re-run
 * `reindex` — embed papers that need it
+* `status`  — what is currently stored
+* `reset`   — wipe the dataset so a fresh import can be run from scratch
+
+Installed as `arxiv-pipeline`; `python -m app.ingest.cli` is equivalent.
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from pathlib import Path
 
 import typer
 from sqlalchemy import func, select, text
 
 from app.arxiv.client import ArxivClient, ArxivClientError
-from app.arxiv.parser import ArxivParseError, parse_feed
+from app.arxiv.parser import ArxivParseError, PaperRecord, parse_feed
 from app.config import get_settings
 from app.db import session_scope
 from app.ingest.pipeline import upsert_records
 from app.logging_conf import configure_logging
-from app.models import Author, Category, Paper, PaperEmbedding
+from app.models import Author, Category, Paper
+from app.rag.indexer import count_current
+from app.rag.indexer import reindex as run_reindex
 
 logger = logging.getLogger(__name__)
 
@@ -100,8 +105,6 @@ def probe(
         raise typer.Exit(code=1)
 
 
-
-
 @app.command()
 def ingest(
     target: int | None = typer.Option(
@@ -113,9 +116,7 @@ def ingest(
     start: int = typer.Option(
         0, min=0, help="Resume from this offset, as reported by a failed run."
     ),
-    refresh: bool = typer.Option(
-        False, "--refresh", help="Ignore cached pages and fetch live."
-    ),
+    refresh: bool = typer.Option(False, "--refresh", help="Ignore cached pages and fetch live."),
 ) -> None:
     """Fetch papers from arXiv and upsert them.
 
@@ -133,7 +134,7 @@ def ingest(
     typer.echo(f"cache    : {settings.arxiv_raw_cache_dir}")
     typer.echo("")
 
-    records = []
+    records: list[PaperRecord] = []
     parse_failures = 0
     try:
         with ArxivClient(settings, use_cache=not refresh) as client:
@@ -172,7 +173,7 @@ def ingest(
     _store(records)
 
 
-def _store(records: list) -> None:
+def _store(records: list[PaperRecord]) -> None:
     with session_scope() as session:
         stats = upsert_records(session, records)
 
@@ -219,7 +220,7 @@ def reset(
 
     if include_cache:
         with ArxivClient(settings) as client:
-            removed = client.cache.clear() if client.cache else 0
+            removed = client.cache.clear()
         typer.echo(f"cleared {removed} cached page(s)")
     else:
         typer.echo("raw page cache kept (use --include-cache to clear it too)")
@@ -235,7 +236,9 @@ def status() -> None:
         papers = session.scalar(select(func.count()).select_from(Paper)) or 0
         authors = session.scalar(select(func.count()).select_from(Author)) or 0
         categories = session.scalar(select(func.count()).select_from(Category)) or 0
-        embeddings = session.scalar(select(func.count()).select_from(PaperEmbedding)) or 0
+        # Embeddings that match their paper's current text and the configured
+        # model: the same definition `reindex` uses to decide what is pending.
+        embeddings = count_current(session, settings.embedding_model)
         earliest = session.scalar(select(func.min(Paper.published_at)))
         latest = session.scalar(select(func.max(Paper.published_at)))
         last_run = session.scalar(select(func.max(Paper.last_ingested_at)))
@@ -244,14 +247,14 @@ def status() -> None:
         ("papers", str(papers)),
         ("authors", str(authors)),
         ("categories", str(categories)),
-        ("embeddings", str(embeddings)),
+        ("current embeddings", str(embeddings)),
         ("awaiting embedding", str(papers - embeddings)),
         ("published range", f"{_date(earliest)} .. {_date(latest)}"),
         ("last ingested at", _stamp(last_run)),
     ]
 
     cache_dir = settings.arxiv_raw_cache_dir
-    cached = len(list(cache_dir.glob("*.xml"))) if cache_dir and cache_dir.exists() else 0
+    cached = len(list(cache_dir.glob("*.xml"))) if cache_dir.exists() else 0
     rows.append(("cached pages", str(cached)))
 
     width = max(len(label) for label, _ in rows)
@@ -259,11 +262,11 @@ def status() -> None:
         typer.echo(f"  {label:<{width}}  {value}")
 
 
-def _date(value) -> str:
+def _date(value: datetime | None) -> str:
     return value.date().isoformat() if value else "-"
 
 
-def _stamp(value) -> str:
+def _stamp(value: datetime | None) -> str:
     return value.isoformat(timespec="seconds") if value else "-"
 
 
@@ -279,13 +282,11 @@ def reindex(
     Incremental by default: a paper is embedded when it has no vector, when its
     text has changed since the vector was made, or when the vector came from a
     different model. So re-running after an ingest touches only what moved.
+    Each batch is committed as it completes, so an interrupted run resumes
+    where it stopped.
     """
     settings = get_settings()
     configure_logging(settings.log_level)
-
-    # Imported here rather than at module scope: loading fastembed pulls in
-    # onnxruntime, and `ingest`/`reset`/`status` should not pay for that.
-    from app.rag.indexer import reindex as run_reindex
 
     typer.echo(f"model : {settings.embedding_model}")
     typer.echo("")
